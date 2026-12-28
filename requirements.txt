@@ -1,0 +1,15 @@
+# B2+ 格式转换 v1.1 Python 依赖（在 Windows 上测试：Python 3.13.17）
+markitdown[pdf,docx,pptx,xlsx,xls,outlook]==0.1.10
+pywin32==312; sys_platform == "win32"
+tkinterdnd2==0.7.0
+Pillow==13.0.0
+pillow-heif==1.9.0
+img2pdf==0.6.3
+PyMuPDF==2.3
+pypdf==7.4.2
+openpyxl==3.1.5
+lxml==6.2.1
+python-docx==1.2.0
+python-pptx==1.0.2
+psutil==7.2.2
+rapidocr_onnxruntime>=1.2.3

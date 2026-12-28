@@ -1,0 +1,142 @@
+<p align="center">
+  <img src="assets/app_icon.png" alt="B2+ 格式转换" width="140">
+</p>
+
+<h1 align="center">B2+ 格式转换（b2plus-format-converter）</h1>
+
+<p align="center">一个 Windows 原生桌面小窗，把常见文件格式转换装进一个界面：拖入文件 → 选目标格式 → 开始 → 拿结果。<br>图形界面操作、本地离线优先、联网默认关闭、无 AI、无遥测。</p>
+
+---
+
+## 特性
+
+**v1 基础**
+- **单一窗口**：tkinter/ttk 原生界面，支持文件/文件夹添加与拖拽（tkinterdnd2，缺失自动降级为按钮添加）、队列、共同可用目标格式自动生成、进度/计数/日志、取消、打开输出文件夹。
+- **Office 文档 / 表格 / 演示**：Word / WPS / ODT / RTF / TXT / HTML 等互转与导出 PDF；XLS/XLSX/ODS/CSV/TSV 与 PDF/XLSX/XLS/ODS/CSV/HTML 互转；PPT/PPTX/ODP → PDF/PPTX/ODP/HTML/PNG/JPG。**MS Office COM 优先，超时/失败自动降级 LibreOffice**。
+- **PDF 基础**：PDF → PNG/JPG/TXT/Markdown、PDF 合并、按页拆分、多图合并一个 PDF。
+- **图片**：JPG/PNG/WebP/BMP/TIFF/GIF/ICO 互转、图片 → PDF、JPG 压缩。
+- **音视频（FFmpeg）**：常见容器/编码互转、视频 → MP3/GIF、音频互转。
+- **压缩包（7-Zip）**：zip/7z/tar/gz 等解压到同名子目录、多个文件打包 zip。
+- **MarkItDown**：PDF/docx/pptx/xlsx/html/csv/json/xml/zip/epub 等 → Markdown；图片可读 EXIF 元数据（本地 Pillow 兜底，不做 AI 描述）。
+- **Pandoc**：Markdown → docx/html/epub/PDF（PDF 走 Pandoc→docx→LibreOffice，不依赖 LaTeX）。
+- **数据引擎**：CSV/TSV/JSON/XML/XLSX/HTML 表格互转（编码自动探测，中文不转义）。
+- **四项附加**：场景快捷按钮、引擎自检/状态页（一键冒烟）、失败恢复（原子写入、跳过失败、中文错误日志可复制/导出）、隐私默认离线。
+- **插件式引擎注册表**：`app/engines/` 放一个适配器文件即可新增格式，界面自动出现。
+
+**v1.1 新增**
+- **本地 OCR（RapidOCR）**：图片 → 文本/Markdown；无文本层的扫描 PDF → 逐页 OCR 文本/Markdown。纯本地、不联网；默认识别环境自动探测（见下文）。
+- **PDF 完整工具页**：压缩、旋转、加水印（支持中文）、AES-256 加密、解密、页面提取、页面重排。
+- **YouTube → Markdown**：**需用户显式开启联网并在对话框中再次确认**；yt-dlp 优先取字幕（人工 > 自动 > 语言偏好），无字幕时下载音频交给**本机离线 ASR**（SenseVoice 首选 / faster-whisper 兜底），**绝不上传音频、不用云端转写**。
+- **输出到 Obsidian 库**：Markdown 转换成功后额外复制一份到指定库的指定子目录（纯本地复制，可开关）。
+- **队列记忆**：关闭后重新打开，自动恢复上次未完成（未成功）的队列。
+- **可选格式**：HEIC / HEIF / AVIF → 常见图片/PDF（依赖 `pillow-heif`）。
+
+**明确不做**：任何 AI 功能（图片描述、转写摘要、OCR 后处理、翻译、摘要卡片、AI 抠图、对话式操作）；遥测、账号、自动更新、exe 打包分发；云端 OCR/转写/翻译。`app/postprocess/` 仅留接口占位，v1.1 无任何 AI 实现。
+
+## 环境要求
+
+- Windows 10/11 x64（界面与 Office COM 仅 Windows）。
+- Python 3.13（3.10–3.14 理论可用，本项目在 3.13.17 实测）。
+- Python 依赖见 `requirements.txt`（含 tkinterdnd2、Pillow、img2pdf、pillow-heif、PyMuPDF、pypdf、openpyxl、markitdown、pywin32、psutil、rapidocr_onnxruntime 等）。
+- 外部工具（按需，缺了对应引擎会在「自检」页显示原因并可继续用其它引擎）：
+  | 工具 | 用途 | 探测方式 |
+  |---|---|---|
+  | LibreOffice（`soffice.com`） | Office 互转 / 降级 / Markdown→PDF | PATH 或常见路径，或设置里指定 |
+  | MS Office（Word/Excel/PowerPoint） | → PDF 优先引擎（COM） | ProgID 注册探测 |
+  | Pandoc | Markdown ↔ docx/html/epub/PDF | PATH 或设置 |
+  | FFmpeg / ffprobe | 音视频 | PATH 或设置 |
+  | 7-Zip（`7z.exe`） | 压缩/解压 | PATH 或设置 |
+  | PDF24 Creator（可选） | 窗口「打开 PDF24」兜底工具按钮 | 设置或常见安装路径 |
+  | Umi-OCR（可选） | 窗口「打开 Umi-OCR」兜底按钮 | 设置或项目 `tools/Umi-OCR` |
+  | yt-dlp（YouTube 功能） | 取字幕/下载音频 | PATH / 设置 / `engine_paths.yt_dlp` |
+  | 本机 ASR（YouTube 无字幕时） | 离线转写，SenseVoice / faster-whisper | `engine_paths.asr_python` + `engine_paths.asr_script` |
+
+  RapidOCR 的模型随 `rapidocr_onnxruntime` 包安装；OCR 引擎优先用 `engine_paths.ocr_python`（如自备的 OCR venv），否则若存在同机 OCR 环境则用之，最后回退到运行本程序的 Python（此时需 `pip install rapidocr_onnxruntime`）。
+
+## 快速开始
+
+```powershell
+git clone https://github.com/yangzhihan304/b2plus-format-converter.git
+cd b2plus-format-converter
+
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 启动（无控制台窗口）
+.\.venv\Scripts\pythonw.exe app\main.py
+```
+
+也可以在桌面建快捷方式：目标 `<venv>\Scripts\pythonw.exe`，参数 `"<项目目录>\app\main.py"`，起始位置 `<项目目录>\app`，图标用 `assets\app.ico`。
+
+> 小提示：如果你的项目目录带 Windows **Low 完整性标签**（常见于某些沙箱/自动化工作区），建在里面的 `.venv` 会继承 Low 标签，导致 LibreOffice 等子进程失败（报 `source file could not be loaded`）。此时请把 venv 建到普通用户目录（如 `%LOCALAPPDATA%\Programs\FormatConverter\.venv`），再用它的 pythonw 启动；详见 `docs/使用说明.md`。
+
+## 使用要点
+
+- 加文件/文件夹或拖入 → 选目标格式（只列当前队列共同可用目标；混合类型无共同目标会置灰提示）→ 输出目录留空=源文件夹 → 开始 → 打开输出文件夹或双击结果行。
+- 顶部场景按钮：Word→PDF、图片→一个 PDF、视频→MP3、PDF→PNG、合并 PDF、打包 ZIP、OCR 识别。
+- 文件操作行右侧：**PDF 工具**（压缩/旋转/水印/加密/解密/页面提取/重排）、**YouTube→MD**。
+- **联网默认关闭**：需要先到「设置 → 隐私」勾选「允许联网」，再在 YouTube 对话框里勾选本次确认才能开始；每次完成/失败后确认框自动复位。
+- **Obsidian**：设置里填库根目录、选择是否启用及库内子目录（默认「格式转换」）；仅复制成功的 `.md`，不覆盖同名（自动加 `(1)`）。
+- **队列记忆**：未完成（或失败/取消）的任务在下次启动时自动恢复为等待中；全部成功或清空则删除状态文件。
+- 输出命名：`<源文件名>.<目标扩展名>`；已存在自动改成 ` (1)`、` (2)`…，绝不覆盖；失败/取消清理临时文件不留半截。
+- 完整说明见 [`docs/使用说明.md`](docs/使用说明.md)，各格式目标矩阵见 [`docs/支持矩阵.md`](docs/支持矩阵.md)。
+
+## 隐私与联网
+
+- 全部转换在本机完成；v1.1 唯一会联网的功能是 **YouTube → Markdown**，且必须由用户显式开启并逐次确认；日志记录联网动作。
+- 不收集任何遥测、不上传文件、不用云端 OCR/转写/翻译；没有账号体系、没有 API key。
+- MarkItDown 只对本地文件调用（`convert_local` / 本地文件流），不会把用户输入当网址抓取。
+- `postprocess/` 为空接口；设置页的「AI 服务（未启用）」始终置灰。
+
+## 目录结构
+
+```
+app/
+  main.py                入口（pythonw 启动）
+  core/                  registry / job / runner / config / logging_setup / selftest
+                         pdf_tools.py（v1.1 PDF 工具逻辑）、youtube.py（v1.1 YouTube 逻辑）
+  engines/               10 个适配器：office_com / libreoffice / pandoc_engine / markitdown_engine /
+                         pymupdf_engine / image_engine / ffmpeg_engine / sevenzip_engine /
+                         data_engine / rapidocr_engine（+ _rapidocr_worker.py）；
+                         flyingmouse_adapter.py（预留，不注册不启用）
+  ui/                    main_window / queue_model / settings_dialog / health_dialog /
+                         pdf_tools_dialog（v1.1）/ youtube_dialog（v1.1）/ _v11_helpers（队列记忆）
+  postprocess/           预留后处理接口（v1.1 无实现）
+  tests/                 make_samples.py / run_tests.py（v1 49 用例）/ run_tests_v11.py（v1.1 29 用例）
+assets/                  app.ico / app_icon.png
+docs/                    使用说明.md / 支持矩阵.md
+requirements.txt
+config.json              运行后自动生成/保存（不提交；不含密钥）
+queue_state.json         队列记忆（运行后生成；不提交）
+logs/                    轮转日志（app.log，约 1MB × 3）
+```
+
+## 测试
+
+```powershell
+# v1 全量（生成 samples\basic，约 29 个样本、49 个用例）
+.\.venv\Scripts\python.exe app\tests\run_tests.py
+
+# v1.1 全量（OCR / PDF 工具 / YouTube 本地转写与闸门 / Obsidian / 队列记忆 / HEIC / UI 冒烟，29 个用例）
+.\.venv\Scripts\python.exe app\tests\run_tests_v11.py
+```
+
+实测记录（本机 Windows 11、Python 3.13.17）：v1 **48 PASS / 0 FAIL / 1 SKIP**（Outlook `.msg` 无样本）；v1.1 **28 PASS / 0 FAIL / 1 SKIP**（真实 YouTube 下载因本机 IP 触发 “Sign in to confirm you're not a bot” 风控而未实测成功；字幕解析与本地 ASR 用本地夹具 + 真实 SenseVoice 验证）。测试产物写在 `samples/`、`tmp/`，不会写你的个人目录。
+
+## 已知限制
+
+- **YouTube 真实下载**依赖网络环境与 yt-dlp 版本；部分 IP 会被风控要求登录/人机校验，本工具不绕过（不加 cookies 也不禁用证书校验），会给出中文错误并停止。无字幕路径需要自行提供兼容的 `asr.py`（本机离线，SenseVoice/faster-whisper）。
+- **MS Office COM**：若 Office 弹激活/登录/安全确认框，单个 COM 任务 90 秒硬超时后终止本次启动的 Office 进程并自动改用 LibreOffice（只清理本次新启动的 PID）。请勿在转换时手动关闭你自己的文档。
+- **OCR**：只输出 TXT/Markdown，不做可搜索 PDF；PDF 以 200 DPI 逐页渲染（`ocr_pdf_dpi` 可调）；不做版面还原、置信度过滤、EXIF 旋转；多帧 TIFF 只识别首帧。
+- **PDF→Word 版式级高保真**不在范围；复杂 Excel 宏/VBA、PDF→PPT 不承诺；扫描件 PDF→文本 没有文本层时会自动尝试本地 OCR（需 OCR 环境可用）。
+- **Outlook `.msg` → Markdown** 支持取决于 MarkItDown 的 outlook extra，作者环境无 Outlook，未实测。
+- **PDF 工具页旋转**作用于全部页面；加密界面只填写打开密码（owner 密码默认相同）。
+- 设置窗口在 150% 缩放下约 1000×1330 物理像素，极低分辨率屏幕可能显示不全（无滚动容器）。
+- 仅 Windows；PyMuPDF 为 AGPL-3.0（见下）。
+
+## 许可证与致谢
+
+**本仓库当前未附带开源许可证**（默认版权保留；All rights reserved）。它依赖多个第三方开源组件，其中 **PyMuPDF（AGPL-3.0）** 具有强 copyleft 约束：若你打算分发本工具或其修改版，请先确认并遵守 AGPL-3.0 及各自许可证，或替换相应依赖。仓库不包含 PDF24 Creator、Umi-OCR 等第三方程序的二进制，请从各自官方渠道安装并遵守其许可。
+
+感谢这些优秀的开源项目：LibreOffice、Pandoc、FFmpeg、7-Zip、Microsoft MarkItDown、PyMuPDF、Pillow、img2pdf、pillow-heif、pypdf、openpyxl、yt-dlp、RapidOCR、tkinterdnd2、pywin32 等。
