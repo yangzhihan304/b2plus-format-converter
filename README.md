@@ -31,6 +31,10 @@
 - **队列记忆**：关闭后重新打开，自动恢复上次未完成（未成功）的队列。
 - **可选格式**：HEIC / HEIF / AVIF → 常见图片/PDF（依赖 `pillow-heif`）。
 
+**v1.2 新增 · 结构化 Markdown**
+- **网页 / GitHub → 结构化 Markdown**（显式联网，文件操作行「网页→MD」）：普通网页抓 HTML 后本地转 Markdown（标题/列表/链接/代码块/表格尽量保留）；**GitHub 仓库**优先走官方 API，生成 `## 仓库信息` 表（Stars/Forks/Watchers/许可证/语言/分支/最近推送等）+ `## README` 原文 + `## 文件列表` 表 + `## 最新发布`；API 限流时自动回退抓取 GitHub 页面并重建这些结构。内置 SSRF 防护（拒绝内网/localhost/file）、5MB/30s 上限、逐跳重定向校验。
+- **版面还原（Docling）**（顶部场景「版面还原」/ 目标「版面还原（Markdown）」，本地）：图片或扫描 PDF → 经 Docling 版面分析 + 表格结构识别 + OCR，输出**保留标题层级与表格结构**的 Markdown。独立 venv（`requirements-docling.txt`），模型缓存在用户 HF 缓存；文档页/扫描件效果最好，**网页界面截图不保证还原表格/标题**（那种情况请用「网页→MD」）。
+
 **明确不做**：任何 AI 功能（图片描述、转写摘要、OCR 后处理、翻译、摘要卡片、AI 抠图、对话式操作）；遥测、账号、自动更新、exe 打包分发；云端 OCR/转写/翻译。`app/postprocess/` 仅留接口占位，v1.1 无任何 AI 实现。
 
 ## 环境要求
@@ -50,6 +54,7 @@
   | Umi-OCR（可选） | 窗口「打开 Umi-OCR」兜底按钮 | 设置或项目 `tools/Umi-OCR` |
   | yt-dlp（YouTube 功能） | 取字幕/下载音频 | PATH / 设置 / `engine_paths.yt_dlp` |
   | 本机 ASR（YouTube 无字幕时） | 离线转写，SenseVoice / faster-whisper | `engine_paths.asr_python` + `engine_paths.asr_script` |
+  | Docling（v1.2 版面还原，可选） | 图片/扫描 PDF → 保留标题/表格的 Markdown | 安装到独立 venv（`requirements-docling.txt`）并在设置里指定 Docling Python。**首次运行会从 Hugging Face 下载版面/表格/OCR 模型到用户缓存**，之后离线可用 |
 
   RapidOCR 的模型随 `rapidocr_onnxruntime` 包安装；OCR 引擎优先用 `engine_paths.ocr_python`（如自备的 OCR venv），否则若存在同机 OCR 环境则用之，最后回退到运行本程序的 Python（此时需 `pip install rapidocr_onnxruntime`）。
 
@@ -67,6 +72,13 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\pythonw.exe app\main.py
 ```
 
+可选：启用「版面还原（Docling）」需另建环境并安装：
+```powershell
+py -3.13 -m venv .venv-docling
+.\.venv-docling\Scripts\python.exe -m pip install -r requirements-docling.txt
+# 启动后在 设置 → 引擎路径 → Docling Python 填 .venv-docling\Scripts\python.exe
+```
+
 也可以在桌面建快捷方式：目标 `<venv>\Scripts\pythonw.exe`，参数 `"<项目目录>\app\main.py"`，起始位置 `<项目目录>\app`，图标用 `assets\app.ico`。
 
 > 小提示：如果你的项目目录带 Windows **Low 完整性标签**（常见于某些沙箱/自动化工作区），建在里面的 `.venv` 会继承 Low 标签，导致 LibreOffice 等子进程失败（报 `source file could not be loaded`）。此时请把 venv 建到普通用户目录（如 `%LOCALAPPDATA%\Programs\FormatConverter\.venv`），再用它的 pythonw 启动；详见 `docs/使用说明.md`。
@@ -74,9 +86,11 @@ py -3.13 -m venv .venv
 ## 使用要点
 
 - 加文件/文件夹或拖入 → 选目标格式（只列当前队列共同可用目标；混合类型无共同目标会置灰提示）→ 输出目录留空=源文件夹 → 开始 → 打开输出文件夹或双击结果行。
-- 顶部场景按钮：Word→PDF、图片→一个 PDF、视频→MP3、PDF→PNG、合并 PDF、打包 ZIP、OCR 识别。
-- 文件操作行右侧：**PDF 工具**（压缩/旋转/水印/加密/解密/页面提取/重排）、**YouTube→MD**。
-- **联网默认关闭**：需要先到「设置 → 隐私」勾选「允许联网」，再在 YouTube 对话框里勾选本次确认才能开始；每次完成/失败后确认框自动复位。
+- 顶部场景按钮：Word→PDF、图片→一个 PDF、视频→MP3、PDF→PNG、合并 PDF、打包 ZIP、OCR 识别、**版面还原**。
+- 文件操作行右侧：**PDF 工具**（压缩/旋转/水印/加密/解密/页面提取/重排）、**YouTube→MD**、**网页→MD**。
+- **联网默认关闭**：需要先到「设置 → 隐私」勾选「允许联网（仅 YouTube→Markdown 与 网页/GitHub→Markdown 使用）」，再在 YouTube/网页 对话框里勾选本次确认才能开始；每次完成/失败后确认框自动复位。
+- **网页→MD**：粘贴 `https://github.com/owner/repo` 或普通网页链接 → 勾选确认 → 输出保留仓库信息表/README/文件表的 Markdown（GitHub API 被限流时自动回退网页抓取重建结构）。
+- **版面还原**：选图片或扫描 PDF → 目标「版面还原（Markdown）」→ 本地 Docling 输出带标题与管道表格的 Markdown（CPU 约 8–15 秒/页）。
 - **Obsidian**：设置里填库根目录、选择是否启用及库内子目录（默认「格式转换」）；仅复制成功的 `.md`，不覆盖同名（自动加 `(1)`）。
 - **队列记忆**：未完成（或失败/取消）的任务在下次启动时自动恢复为等待中；全部成功或清空则删除状态文件。
 - 输出命名：`<源文件名>.<目标扩展名>`；已存在自动改成 ` (1)`、` (2)`…，绝不覆盖；失败/取消清理临时文件不留半截。
@@ -95,18 +109,21 @@ py -3.13 -m venv .venv
 app/
   main.py                入口（pythonw 启动）
   core/                  registry / job / runner / config / logging_setup / selftest
-                         pdf_tools.py（v1.1 PDF 工具逻辑）、youtube.py（v1.1 YouTube 逻辑）
-  engines/               10 个适配器：office_com / libreoffice / pandoc_engine / markitdown_engine /
+                         pdf_tools.py（v1.1 PDF 工具逻辑）、youtube.py（v1.1 YouTube 逻辑）、
+                         webmd.py（v1.2 网页/GitHub→结构化 Markdown）
+  engines/               11 个适配器：office_com / libreoffice / pandoc_engine / markitdown_engine /
                          pymupdf_engine / image_engine / ffmpeg_engine / sevenzip_engine /
-                         data_engine / rapidocr_engine（+ _rapidocr_worker.py）；
+                         data_engine / rapidocr_engine / docling_engine（v1.2 版面还原）（+ 各自 worker）；
                          flyingmouse_adapter.py（预留，不注册不启用）
   ui/                    main_window / queue_model / settings_dialog / health_dialog /
-                         pdf_tools_dialog（v1.1）/ youtube_dialog（v1.1）/ _v11_helpers（队列记忆）
+                         pdf_tools_dialog（v1.1）/ youtube_dialog（v1.1）/ _v11_helpers（队列记忆）/
+                         webmd_dialog（v1.2）
   postprocess/           预留后处理接口（v1.1 无实现）
   tests/                 make_samples.py / run_tests.py（v1 49 用例）/ run_tests_v11.py（v1.1 29 用例）
 assets/                  app.ico / app_icon.png
 docs/                    使用说明.md / 支持矩阵.md
 requirements.txt
+requirements-docling.txt 可选：Docling 版面解析环境（独立 venv）
 config.json              运行后自动生成/保存（不提交；不含密钥）
 queue_state.json         队列记忆（运行后生成；不提交）
 logs/                    轮转日志（app.log，约 1MB × 3）
@@ -124,9 +141,13 @@ logs/                    轮转日志（app.log，约 1MB × 3）
 
 实测记录（本机 Windows 11、Python 3.13.17）：v1 **48 PASS / 0 FAIL / 1 SKIP**（Outlook `.msg` 无样本）；v1.1 **28 PASS / 0 FAIL / 1 SKIP**（真实 YouTube 下载因本机 IP 触发 “Sign in to confirm you're not a bot” 风控而未实测成功；字幕解析与本地 ASR 用本地夹具 + 真实 SenseVoice 验证）。测试产物写在 `samples/`、`tmp/`，不会写你的个人目录。
 
+v1.2 实测：Docling 版面还原在合成中文文档页（标题+表格）上输出 `## 标题` 与管道表格，经 Runner 端到端成功；网页→MD 的联网闸门、普通网页结构化转换（本地 HTTP 夹具）通过，真实 GitHub 仓库在 API 配额用尽时自动回退网页抓取，输出含「仓库信息」表、README 原文与「文件列表」表；v1（48/0/1）与 v1.1（28/0/1）全量回归保持通过。
+
 ## 已知限制
 
 - **YouTube 真实下载**依赖网络环境与 yt-dlp 版本；部分 IP 会被风控要求登录/人机校验，本工具不绕过（不加 cookies 也不禁用证书校验），会给出中文错误并停止。无字幕路径需要自行提供兼容的 `asr.py`（本机离线，SenseVoice/faster-whisper）。
+- **网页/GitHub→MD** 需显式联网；GitHub API 未认证限流（60 次/时/IP）时会自动回退抓网页并尽力重建结构（内嵌 JSON 非官方契约，页面改版可能退化为纯 HTML→MD）；不登录、不绕过风控。
+- **Docling 版面还原**：针对文档页/扫描件；**网页界面截图不保证标题/表格结构**（网页请用「网页→MD」）；OCR 偶有错字；CPU 约 8–15 秒/页；首次需下载模型到 `~\.cache\huggingface`；其依赖 torch/transformers 体积较大（独立 venv）。docling 2.159.2 + torch 2.16 的 RapidOCR 权重加载兼容补丁已内置在 `_docling_worker.py`。
 - **MS Office COM**：若 Office 弹激活/登录/安全确认框，单个 COM 任务 90 秒硬超时后终止本次启动的 Office 进程并自动改用 LibreOffice（只清理本次新启动的 PID）。请勿在转换时手动关闭你自己的文档。
 - **OCR**：只输出 TXT/Markdown，不做可搜索 PDF；PDF 以 200 DPI 逐页渲染（`ocr_pdf_dpi` 可调）；不做版面还原、置信度过滤、EXIF 旋转；多帧 TIFF 只识别首帧。
 - **PDF→Word 版式级高保真**不在范围；复杂 Excel 宏/VBA、PDF→PPT 不承诺；扫描件 PDF→文本 没有文本层时会自动尝试本地 OCR（需 OCR 环境可用）。
@@ -139,4 +160,4 @@ logs/                    轮转日志（app.log，约 1MB × 3）
 
 **本仓库当前未附带开源许可证**（默认版权保留；All rights reserved）。它依赖多个第三方开源组件，其中 **PyMuPDF（AGPL-3.0）** 具有强 copyleft 约束：若你打算分发本工具或其修改版，请先确认并遵守 AGPL-3.0 及各自许可证，或替换相应依赖。仓库不包含 PDF24 Creator、Umi-OCR 等第三方程序的二进制，请从各自官方渠道安装并遵守其许可。
 
-感谢这些优秀的开源项目：LibreOffice、Pandoc、FFmpeg、7-Zip、Microsoft MarkItDown、PyMuPDF、Pillow、img2pdf、pillow-heif、pypdf、openpyxl、yt-dlp、RapidOCR、tkinterdnd2、pywin32 等。
+感谢这些优秀的开源项目：LibreOffice、Pandoc、FFmpeg、7-Zip、Microsoft MarkItDown、PyMuPDF、Pillow、img2pdf、pillow-heif、pypdf、openpyxl、yt-dlp、RapidOCR、Docling（MIT）、tkinterdnd2、pywin32 等。

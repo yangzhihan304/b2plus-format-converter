@@ -58,7 +58,7 @@ class HealthDialog(tk.Toplevel):
         intro = (
             "下表列出已注册引擎的当前可用性（本地探测）。\n"
             "「一键自检」用临时小样本做快速冒烟测试：不联网、不写用户目录，结束后自动清理临时文件。\n"
-            "v1.1 新增 OCR 识别 / PDF 工具 / YouTube→Markdown 入口；联网默认关闭，仅 YouTube 需在对话框确认后联网。"
+            "v1.2 提供 OCR 识别 / 版面还原 / PDF 工具 / 网页·GitHub→MD / YouTube→Markdown；联网默认关闭，联网前需在对应对话框再次确认。"
         )
         ttk.Label(outer, text=intro, justify="left", wraplength=800).grid(
             row=0, column=0, sticky="w", pady=(0, 6)

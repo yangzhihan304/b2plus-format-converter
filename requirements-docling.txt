@@ -1,0 +1,5 @@
+# 可选：Docling 版面解析环境（单独建 venv，Python 3.13 实测）
+# 用法：py -3.13 -m venv .venv-docling && .venv-docling\Scripts\python.exe -m pip install -r requirements-docling.txt
+# 在窗口「设置 → 引擎路径 → Docling Python」指定该 venv 的 python.exe（或 config.json engine_paths.docling_python）。
+# 首次转换时会从 Hugging Face 下载 Docling 版面/表格模型与 RapidOCR 权重到用户缓存（之后离线可用）。
+docling==2.159.2

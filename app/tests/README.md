@@ -23,7 +23,7 @@
 - Python：项目专用 venv 的 `python.exe`（3.13）。
 - **完整性级别注意（本机 2026-12-28 实测）**：`<工作区>` 带 Low Mandatory Level，工作区内的 `.venv\Scripts\python.exe` 继承 Low 标签；由它启动的 Python 与其子进程（LibreOffice 等）都是 Low 完整性，`soffice.com` 会报
   `Error: source file could not be loaded` / `Please verify input parameters`（rc=1），**这是环境问题，不是引擎代码问题**。
-  对照实测：系统 Python（`<系统 Python 3.13 路径>`）与 uv Python 3.12 启动 LibreOffice 均 rc=0 正常出 PDF。
+  对照实测：系统 Python（`<Python313>`）与 uv Python 3.12 启动 LibreOffice 均 rc=0 正常出 PDF。
   因此**在本机跑本套验收请使用 C 盘的 Medium 完整性 venv**：
   `<venv>\Scripts\python.exe`
   （与项目 `.venv` 同一组依赖；只换命令行，不改脚本逻辑）。

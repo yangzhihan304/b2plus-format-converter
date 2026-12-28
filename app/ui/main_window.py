@@ -45,7 +45,7 @@ except Exception:  # noqa: BLE001
 
 _BaseTk = TkinterDnD.Tk if _DND_IMPORTED else tk.Tk
 
-APP_TITLE = "格式转换 v1.1 — 本地处理 · 默认离线"
+APP_TITLE = "格式转换 v1.2 — 本地处理 · 默认离线"
 PRIVACY_TEXT = "本地处理 · 联网默认关闭 · AI 未启用"
 NO_COMMON_HINT = "当前队列没有共同可用目标（混合类型请分批添加）"
 MERGE_HINT = "合并/打包模式：多个文件将合并成一个结果（至少 2 个文件）"
@@ -56,6 +56,7 @@ TARGET_LABELS = {
     "extract": "解压到文件夹",
     "compress": "压缩（JPG）",
     "pdf_split": "拆分为多页 PDF",
+    "layout_md": "版面还原（Markdown）",
 }
 
 _SCENE_FILETYPES_WORD = [("Word 文档", "*.docx *.doc *.rtf *.odt"), ("所有文件", "*.*")]
@@ -73,6 +74,10 @@ _SCENE_FILETYPES_OCR = [
     ("图片或 PDF", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.pdf"),
     ("所有文件", "*.*"),
 ]
+_SCENE_FILETYPES_LAYOUT = [
+    ("图片或 PDF", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.pdf"),
+    ("所有文件", "*.*"),
+]
 
 # (按钮文字, 目标逻辑值, 是否合并, filetypes, 文件对话框标题)
 _SCENES = [
@@ -83,6 +88,7 @@ _SCENES = [
     ("合并 PDF", "pdf", True, _SCENE_FILETYPES_PDF, "合并 PDF — 选择至少两个 PDF（按队列顺序合并）"),
     ("打包 ZIP", "zip", True, _SCENE_FILETYPES_ALL, "打包 ZIP — 选择至少两个要打包的文件"),
     ("OCR 识别", "txt", False, _SCENE_FILETYPES_OCR, "OCR 识别 — 选择图片或扫描 PDF（本地 RapidOCR）"),
+    ("版面还原", "layout_md", False, _SCENE_FILETYPES_LAYOUT, "版面还原 — 选择图片或扫描 PDF（标题/表格→Markdown）"),
 ]
 
 
@@ -242,11 +248,16 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         self._health_dialog = None
         self._pdf_tools_dialog = None
         self._youtube_dialog = None
+        self._webmd_dialog = None
         self._top_layout_mode = ""
         self._scene_style_now = "TButton"
         self._scene_metrics_ready = False
         self._scene_w_default = 0
         self._scene_w_compact = 0
+        self._files_metrics_ready = False
+        self._files_tools_compact = False
+        self._files_w_default = 0
+        self._files_w_compact = 0
 
         self._cfg = config_mod.load()
         self._log_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
@@ -304,7 +315,11 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         self._set_busy_ui(False)
         self._measure_scene_widths()
 
-        self._log("INFO", "格式转换 v1.1 已就绪：本地处理、联网默认关闭，AI 未启用。")
+        self._log(
+            "INFO",
+            "格式转换 v1.2 已就绪：本地处理、联网默认关闭，AI 未启用；"
+            "新增 网页/GitHub→Markdown 与 版面还原（Docling）。",
+        )
         if self._dnd_status_text:
             self._log("WARN", self._dnd_status_text)
             self._set_status(self._dnd_status_text)
@@ -321,7 +336,7 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         try:
             style.configure("Hint.TLabel", foreground="#8A4B08")
             style.configure("Treeview", rowheight=24)
-            # 七个场景按钮在 940 宽（150% 缩放）下的紧凑样式：仅缩小字号
+            # 场景按钮 / 文件行工具按钮在窄窗口（150% 缩放下 940 宽）的紧凑样式：仅缩小字号
             style.configure("SceneCompact.TButton", font=("Microsoft YaHei UI", 8))
         except tk.TclError:
             pass
@@ -355,17 +370,22 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         # ---------- 1 文件操作行 ----------
         files = ttk.Frame(self)
         files.grid(row=1, column=0, sticky="ew", padx=8, pady=3)
+        self._files_frame = files
         self._btn_add_files = ttk.Button(files, text="添加文件", command=self._add_files_dialog)
         self._btn_add_folder = ttk.Button(files, text="添加文件夹", command=self._add_folder_dialog)
         self._btn_remove = ttk.Button(files, text="移除选中", command=self._remove_selected)
         self._btn_clear = ttk.Button(files, text="清空", command=self._clear_queue)
         for btn in (self._btn_add_files, self._btn_add_folder, self._btn_remove, self._btn_clear):
             btn.pack(side="left", padx=(0, 6))
-        # v1.1 新入口：放在文件操作行右侧，不新增行
+        # v1.1 / v1.2 新入口：放在文件操作行右侧，不新增行（顺序：网页→MD、PDF 工具、YouTube→MD）
         self._btn_youtube = ttk.Button(files, text="YouTube→MD", command=self._open_youtube)
         self._btn_youtube.pack(side="right", padx=(6, 0))
         self._btn_pdf_tools = ttk.Button(files, text="PDF 工具", command=self._open_pdf_tools)
         self._btn_pdf_tools.pack(side="right", padx=(6, 0))
+        self._btn_webmd = ttk.Button(files, text="网页→MD", command=self._open_webmd)
+        self._btn_webmd.pack(side="right", padx=(6, 0))
+        self._tool_buttons = [self._btn_webmd, self._btn_pdf_tools, self._btn_youtube]
+        files.bind("<Configure>", self._on_files_configure)
 
         # ---------- 2 目标格式 / 输出目录 ----------
         opts = ttk.Frame(self)
@@ -511,8 +531,27 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
     def _on_top_configure(self, event) -> None:
         self._apply_top_layout(event.width)
 
+    def _on_files_configure(self, event) -> None:
+        self._apply_files_layout(event.width)
+
+    def _apply_files_layout(self, width: int) -> None:
+        """文件行右侧三个工具按钮（网页→MD / PDF 工具 / YouTube→MD）在窄窗口切紧凑字号。"""
+        if not self._files_metrics_ready:
+            return
+        try:
+            w = max(int(width), 1)
+            compact = w < self._files_w_default
+            if compact == self._files_tools_compact:
+                return
+            style = "SceneCompact.TButton" if compact else "TButton"
+            for btn in self._tool_buttons:
+                btn.configure(style=style)
+            self._files_tools_compact = compact
+        except tk.TclError:
+            pass
+
     def _measure_scene_widths(self) -> None:
-        """量出 7 个场景按钮在默认/紧凑样式下的总宽度（供窄窗口自适应）。"""
+        """量出 8 个场景按钮与文件行工具按钮在默认/紧凑样式下的总宽度（供窄窗口自适应）。"""
         buttons = self._scenario_buttons
         if not buttons:
             return
@@ -533,6 +572,23 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
             self._top_layout_mode = ""
             self._scene_metrics_ready = True
             self._apply_top_layout(self._top_frame.winfo_width())
+
+            # 文件行右侧三个工具按钮的默认/紧凑宽度（整行含左侧四个按钮与间距）
+            tools = self._tool_buttons
+            for btn in tools:
+                btn.configure(style="TButton")
+            self.update_idletasks()
+            self._files_w_default = self._files_frame.winfo_reqwidth()
+            for btn in tools:
+                btn.configure(style="SceneCompact.TButton")
+            self.update_idletasks()
+            self._files_w_compact = self._files_frame.winfo_reqwidth()
+            for btn in tools:
+                btn.configure(style="TButton")
+            self.update_idletasks()
+            self._files_tools_compact = False
+            self._files_metrics_ready = True
+            self._apply_files_layout(self._files_frame.winfo_width())
         except tk.TclError:
             pass
 
@@ -553,7 +609,7 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
             elif w >= self._scene_w_default:
                 mode, style = "stacked", "TButton"
             else:
-                # 紧凑样式（更小的字号）在 940 宽下可放下 7 个按钮
+                # 紧凑样式（更小的字号）在 940 宽下可放下 8 个按钮
                 mode, style = "stacked", "SceneCompact.TButton"
             if mode == self._top_layout_mode and style == self._scene_style_now:
                 return
@@ -1787,6 +1843,8 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
             "reload_files",
             "_refresh_default_output",
             "refresh_default_output",
+            "refresh_network_allowed",
+            "_refresh_network_allowed",
         ),
     ) -> None:
         """把已打开的对话框前置并尽量刷新内容（不重复创建）。"""
@@ -1859,6 +1917,36 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
             messagebox.showerror("无法打开 YouTube→MD", f"打开 YouTube→MD 失败：\n{exc}", parent=self)
             return
         self._youtube_dialog = dlg
+        if dlg is not None:
+            lift = getattr(dlg, "lift", None)
+            if callable(lift):
+                try:
+                    lift()
+                except Exception:
+                    pass
+
+    def _open_webmd(self) -> None:
+        """网页 / GitHub → Markdown（v1.2）：懒加载工厂，保留引用，再次点击前置。"""
+        dlg = self._get_live_dialog("_webmd_dialog")
+        if dlg is not None:
+            self._raise_dialog(dlg)
+            return
+        try:
+            from ui.webmd_dialog import open_webmd_dialog
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(
+                "无法打开 网页→MD",
+                f"网页→MD 对话框模块缺失或无法加载：\n{exc}\n\n请确认程序文件完整。",
+                parent=self,
+            )
+            return
+        try:
+            dlg = open_webmd_dialog(self, log_cb=self._log)
+        except Exception as exc:  # noqa: BLE001
+            self._log("ERROR", f"打开 网页/GitHub→MD 失败：{exc}\n{traceback.format_exc(limit=4)}")
+            messagebox.showerror("无法打开 网页→MD", f"打开 网页→MD 失败：\n{exc}", parent=self)
+            return
+        self._webmd_dialog = dlg
         if dlg is not None:
             lift = getattr(dlg, "lift", None)
             if callable(lift):

@@ -1,7 +1,9 @@
 """设置对话框（模态）：引擎路径覆盖、转换参数、隐私与 Obsidian 库。
 
-- 引擎路径可留空：由各引擎在 PATH / 常见安装位置自动探测（OCR Python、yt-dlp 也存 engine_paths）；
-- v1.1：「允许联网」仅用于 YouTube→Markdown（默认关闭，需在 YouTube 对话框再次确认）；
+- 引擎路径可留空：由各引擎在 PATH / 常见安装位置自动探测
+  （OCR Python、yt-dlp、Docling Python、ASR Python/脚本也存 engine_paths）；
+- v1.2：「允许联网」仅用于 YouTube→Markdown 与 网页/GitHub→Markdown（默认关闭，
+  开启后仍需在各自对话框中再次勾选确认才会联网）；其它功能与 Obsidian 复制全部本地离线，
   AI 仍未启用（置灰），不保存任何密钥；
 - Obsidian 库：仅本地复制 .md，由 runner 在 Markdown 成功后执行，本对话框只保存配置。
 """
@@ -23,6 +25,7 @@ _ENGINE_FIELDS = [
     ("sevenzip", "7-Zip"),
     ("ocr_python", "OCR Python（已装 rapidocr_onnxruntime 的 python.exe，留空自动探测）"),
     ("yt_dlp", "yt-dlp（YouTube→Markdown 用）"),
+    ("docling_python", "Docling Python（版面解析环境 .venv-docling 的 python.exe，留空自动探测）"),
     ("asr_python", "ASR Python（本机离线转写环境，如已装 SenseVoice/faster-whisper 的 python.exe）"),
     ("asr_script", "ASR 脚本（asr.py 完整路径）"),
 ]
@@ -70,9 +73,23 @@ class SettingsDialog(tk.Toplevel):
         if not isinstance(engine_paths, dict):
             engine_paths = {}
 
-        outer = ttk.Frame(self, padding=12)
-        outer.grid(row=0, column=0, sticky="nsew")
+        # 可滚动正文（引擎路径 / 参数 / 隐私 / Obsidian 库），底部按钮固定可见
+        body = ttk.Frame(self)
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        self._canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0)
+        self._canvas_vsb = ttk.Scrollbar(body, orient="vertical", command=self._canvas.yview)
+        self._canvas.configure(yscrollcommand=self._canvas_vsb.set)
+        self._canvas.grid(row=0, column=0, sticky="nsew")
+        self._canvas_vsb.grid(row=0, column=1, sticky="ns")
+        outer = ttk.Frame(self._canvas, padding=(12, 12, 12, 6))
+        self._body_frame = outer
+        self._canvas_window = self._canvas.create_window((0, 0), window=outer, anchor="nw")
         outer.columnconfigure(0, weight=1)
+        outer.bind("<Configure>", self._on_body_configure)
+        self._canvas.bind("<Configure>", self._on_canvas_configure)
+        self.bind("<MouseWheel>", self._on_mousewheel)
 
         # ---------- 引擎路径 ----------
         sec = ttk.LabelFrame(outer, text="引擎路径（可留空，自动探测）", padding=10)
@@ -94,7 +111,8 @@ class SettingsDialog(tk.Toplevel):
             text=("提示：以上路径均可留空，自动探测。FFmpeg / LibreOffice / Pandoc / 7-Zip 先查 PATH 与常见安装位置；"
                   "PDF24、Umi-OCR 查常见安装位置与项目 tools 目录。\n"
                   "OCR 留空时优先使用本机可选 OCR 环境，其次当前 venv（需已安装 rapidocr_onnxruntime）；"
-                  "yt-dlp 留空时查 PATH；ASR 需指向本机装有 SenseVoice / faster-whisper 的 Python 与 asr.py（完全离线，绝不云端转写）。"),
+                  "yt-dlp 留空时查 PATH；ASR 需指向本机装有 SenseVoice / faster-whisper 的 Python 与 asr.py（完全离线，绝不云端转写）；"
+                  "Docling Python 留空时自动探测项目旁 .venv-docling 或当前解释器。"),
             foreground="#6B7280",
             wraplength=660,
             justify="left",
@@ -137,14 +155,14 @@ class SettingsDialog(tk.Toplevel):
         self.network_var = tk.BooleanVar(master=self, value=bool(cfg.get("network_allowed", False)))
         ttk.Checkbutton(
             privacy,
-            text=("允许联网（仅 YouTube→Markdown 使用：下载字幕；无字幕时下载音频并在本机离线转写，"
-                  "不上传其它内容）"),
+            text="允许联网（仅 YouTube→Markdown 与 网页/GitHub→Markdown 使用；默认关闭）",
             variable=self.network_var,
         ).grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Label(
             privacy,
-            text=("开启后，仅当你再次在 YouTube 对话框确认并点击开始时才会联网。"
-                  "v1.1 其它功能均不联网，AI 仍未启用；「一键自检」也只使用本地临时样本。"),
+            text=("开启后仍需在各自对话框（YouTube→MD / 网页→MD）中再次勾选确认才会联网。"
+                  "v1.2 其它功能与 Obsidian 复制仍全部本地离线，AI 仍未启用；"
+                  "「一键自检」也只使用本地临时样本。"),
             foreground="#8A4B08",
             wraplength=660,
             justify="left",
@@ -158,7 +176,7 @@ class SettingsDialog(tk.Toplevel):
         ).grid(row=0, column=0, sticky="w")
         ttk.Label(
             ai_frame,
-            text="v1.1 仍不包含 AI 功能，仅预留接口位；不会保存任何密钥。",
+            text="v1.2 仍不包含 AI 功能，仅预留接口位；不会保存任何密钥。",
             foreground="#6B7280",
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
@@ -213,14 +231,35 @@ class SettingsDialog(tk.Toplevel):
             justify="left",
         ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
-        # ---------- 按钮 ----------
-        btns = ttk.Frame(outer)
-        btns.grid(row=4, column=0, sticky="ew", pady=(12, 0))
-        btns.columnconfigure(0, weight=1)
-        ttk.Button(btns, text="保存", width=10, command=self._on_save).grid(
+        # ---------- 按钮（固定底栏，不随正文滚动） ----------
+        footer = ttk.Frame(self, padding=(12, 6, 12, 12))
+        footer.grid(row=1, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        self._footer = footer
+        ttk.Button(footer, text="保存", width=10, command=self._on_save).grid(
             row=0, column=1, padx=(0, 6)
         )
-        ttk.Button(btns, text="取消", width=10, command=self._on_cancel).grid(row=0, column=2)
+        ttk.Button(footer, text="取消", width=10, command=self._on_cancel).grid(row=0, column=2)
+
+    def _on_body_configure(self, _event=None) -> None:
+        try:
+            self._canvas.configure(scrollregion=self._canvas.bbox("all"))
+        except tk.TclError:
+            pass
+
+    def _on_canvas_configure(self, event) -> None:
+        try:
+            self._canvas.itemconfigure(self._canvas_window, width=event.width)
+        except tk.TclError:
+            pass
+
+    def _on_mousewheel(self, event) -> None:
+        try:
+            delta = int(getattr(event, "delta", 0) or 0)
+            if delta:
+                self._canvas.yview_scroll(int(-delta / 120), "units")
+        except (tk.TclError, ValueError):
+            pass
 
     def _engine_row(self, parent, row: int, label: str, var: tk.StringVar, title: str) -> None:
         # 带示例路径的较长标签自动换行，避免被固定列宽裁掉
@@ -253,11 +292,15 @@ class SettingsDialog(tk.Toplevel):
     def _center_on_parent(self) -> None:
         try:
             parent = self._parent
-            w = max(self.winfo_reqwidth(), 760)
-            h = max(self.winfo_reqheight(), 480)
+            self.update_idletasks()
+            content_h = self._body_frame.winfo_reqheight() + self._footer.winfo_reqheight() + 14
+            content_w = max(self._body_frame.winfo_reqwidth(), self._footer.winfo_reqwidth()) + 26
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            max_h = max(480, int(sh * 0.88))
+            w = min(max(content_w, 760), max(720, sw - 40))
+            h = max(480, min(content_h, max_h))
             px, py = parent.winfo_rootx(), parent.winfo_rooty()
             pw, ph = max(parent.winfo_width(), 1), max(parent.winfo_height(), 1)
-            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
             x = px + max(0, (pw - w) // 2)
             y = py + max(0, (ph - h) // 2)
             x = max(0, min(x, max(0, sw - w)))
@@ -322,7 +365,7 @@ class SettingsDialog(tk.Toplevel):
                 timeout_seconds=timeout,
                 pdf_dpi=dpi,
                 jpeg_quality=quality,
-                # v1.1：联网开关可勾选（仅 YouTube→Markdown 使用）；AI 仍始终关闭
+                # v1.2：联网开关可勾选（仅 YouTube→Markdown 与 网页/GitHub→Markdown 使用）；AI 仍始终关闭
                 network_allowed=bool(self.network_var.get()),
                 ai_enabled=False,
                 # v1.1：Obsidian 库（只影响 Markdown 完成后的本地额外复制；由 runner 执行）
