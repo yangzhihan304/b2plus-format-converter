@@ -52,7 +52,7 @@ except Exception:  # noqa: BLE001
 
 _BaseTk = TkinterDnD.Tk if _DND_IMPORTED else tk.Tk
 
-APP_TITLE = "格式转换 v1.2 — 本地处理 · 默认离线"
+APP_TITLE = "格式转换 v1.3 — 本地处理 · 默认离线"
 PRIVACY_TEXT = "本地处理 · 联网默认关闭 · 本地 AI 整理已启用"
 NO_COMMON_HINT = "当前队列没有共同可用目标（混合类型请分批添加）"
 MERGE_HINT = "合并/打包模式：多个文件将合并成一个结果（至少 2 个文件）"
@@ -329,7 +329,7 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
 
         self._log(
             "INFO",
-            "格式转换 v1.2 已就绪：本地处理、联网默认关闭、本地 AI 整理已启用（纯本机 Ollama，"
+            "格式转换 v1.3 已就绪：本地处理、联网默认关闭、本地 AI 整理已启用（纯本机 Ollama，"
             "图片/扫描 PDF→结构化 Markdown）；另有 网页/GitHub→Markdown、版面还原（Docling）与 OCR 识别。",
         )
         if self._dnd_status_text:
