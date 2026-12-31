@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import shutil
 import threading
 import traceback
@@ -13,6 +14,8 @@ from core import config as config_mod
 from core import job as job_mod
 from core import registry
 from engines.base import CancelledError, ConversionError, JobContext
+
+_OBSIDIAN_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 
 
 class ConversionRunner:
@@ -243,7 +246,12 @@ class ConversionRunner:
         self._log(f"[{job.name}] 失败：{job.message}", "ERROR")
 
     def _post_obsidian(self, paths: list) -> list:
-        """v1.1：若设置了 Obsidian 库且开启开关，把成功产出的 .md 额外复制一份进库（纯本地复制）。"""
+        """v1.1：若设置了 Obsidian 库且开启开关，把成功产出的 .md 额外复制一份进库（纯本地复制）。
+
+        v1.3.1：ai_md 会同时产出图片资产（md 中相对链接引用）；复制 md 时把同任务图片资产也复制到库
+        （按资产基础名落盘——若输出目录里因重名被 Runner 加了 `` (1)``，这里还原为基础名；库内已有
+        同名同 hash 资产则复用），保证库内 md 的相对链接仍有效。返回值仍只含 md 副本（语义不变）。
+        """
         cfg = self._config or {}
         if not cfg.get("obsidian_enabled"):
             return []
@@ -262,6 +270,14 @@ class ConversionRunner:
             self._log(f"[Obsidian] 无法创建子目录 {target_dir}：{exc}", "WARN")
             return []
         copied = []
+        image_assets = []
+        for p in paths:
+            try:
+                ip = Path(p)
+                if ip.is_file() and ip.suffix.lower() in _OBSIDIAN_IMAGE_SUFFIXES:
+                    image_assets.append(ip)
+            except Exception:  # noqa: BLE001
+                continue
         for p in paths:
             try:
                 p = Path(p)
@@ -282,6 +298,26 @@ class ConversionRunner:
                 self._log(f"[Obsidian] 已复制到库：{dest}")
             except Exception as exc:
                 self._log(f"[Obsidian] 复制 {p} 失败：{exc}", "WARN")
+        if copied and image_assets:
+            for asset in image_assets:
+                try:
+                    base_name = re.sub(r" \(\d+\)(\.[^.]+)$", r"\1", asset.name)
+                    target = target_dir / base_name
+                    if target.exists():
+                        continue   # hash 命名资产内容相同，复用已有文件即可
+                    part = target_dir / f".~fmtconv_{uuid.uuid4().hex}.part"
+                    try:
+                        shutil.copyfile(asset, part)
+                        os.replace(part, target)
+                    finally:
+                        try:
+                            if part.exists():
+                                part.unlink()
+                        except OSError:
+                            pass
+                    self._log(f"[Obsidian] 已复制图片资源到库：{target}")
+                except Exception as exc:  # noqa: BLE001
+                    self._log(f"[Obsidian] 复制图片资源 {asset} 失败：{exc}", "WARN")
         return copied
 
     # ---------- 落盘 ----------

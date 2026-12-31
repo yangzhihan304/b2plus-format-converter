@@ -1800,6 +1800,13 @@ def t21():
         try:
             outs = am.AIMarkdownEngine().convert(job, ctx)
             text = Path(outs[0]).read_text(encoding="utf-8")
+            img_paths = [Path(p) for p in outs[1:]]
+            asset = img_paths[0] if len(img_paths) == 1 else None
+            asset_ok = bool(asset) and asset.exists() and asset.stat().st_size > 0 and asset.name.startswith("ai_src_") and asset.suffix == ".jpg"
+            if asset_ok:
+                with Image.open(asset) as _im:
+                    _im.verify()
+            link = f"![原图]({asset.name})" if asset else "![原图](缺失)"
             url, payload, timeout = http_calls[0]
             opts = payload.get("options") or {}
             user_msg = payload["messages"][1]
@@ -1809,7 +1816,7 @@ def t21():
             checks = {
                 "顺序先OCR后AI": order[:2] == ["ocr", "http"],
                 "prompt含参考": "OCR 参考：口 噪声" in prompt and "RapidOCR" in prompt,
-                "prompt含规则": all(k in prompt for k in ("以图片为准", "只输出 Markdown 正文", "不要代码块围栏", "表格", "不得编造")),
+                "prompt含规则": all(k in prompt for k in ("以图片为准", "只输出 Markdown 正文", "不要代码块围栏", "表格", "不得编造", "不要输出无法引用的图片占位")),
                 "请求原图base64": b64_ok,
                 "参数": (opts.get("temperature") == 0.0 and opts.get("top_p") == 0.9 and opts.get("num_ctx") == 16384
                          and opts.get("num_predict") == 3500 and opts.get("seed") == 42 and opts.get("repeat_penalty") == 1.05),
@@ -1817,9 +1824,12 @@ def t21():
                                              and payload.get("model") == "qwen3-vl:4b-instruct",
                 "无围栏输出": text.lstrip().startswith("# 图片标题") and "```" not in text and "| 甲 | 1 |" in text,
                 "超时≥120s": timeout >= 120,
+                "md排第一": Path(outs[0]).suffix == ".md",
+                "原图资产真实可打开": asset_ok,
+                "md相对链接引用原图": link in text and text.rstrip().endswith(link) and "## 原图" in text,
             }
             record("T21", name, all(checks.values()),
-                   f"{checks}; chars={len(text)}; out={outs[0]}; order={order}; timeout={timeout}")
+                   f"{checks}; chars={len(text)}; outs={[Path(p).name for p in outs]}; order={order}; timeout={timeout}")
         finally:
             restore()
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1874,6 +1884,25 @@ def t22():
         try:
             outs = am.AIMarkdownEngine().convert(job, ctx)
             text = Path(outs[0]).read_text(encoding="utf-8")
+            img_paths = [Path(p) for p in outs[1:]]
+            img_names = [p.name for p in img_paths]
+            page_imgs_ok = (
+                len(img_paths) == 2
+                and img_names[0].startswith("ai_page_1_") and img_names[0].endswith(".jpg")
+                and img_names[1].startswith("ai_page_2_") and img_names[1].endswith(".jpg")
+                and all(p.exists() and p.stat().st_size > 0 for p in img_paths)
+            )
+            if page_imgs_ok:
+                for _p in img_paths:
+                    with Image.open(_p) as _im:
+                        _im.verify()
+            page_links_ok = (
+                page_imgs_ok
+                and f"![第 1 页]({img_names[0]})" in text
+                and f"![第 2 页]({img_names[1]})" in text
+                and text.index("## 第 1 页") < text.index(f"![第 1 页]({img_names[0]})") < text.index("## 第 2 页")
+                and text.index(f"![第 2 页]({img_names[1]})") > text.index("## 第 2 页")
+            )
             p1_prompt = http_calls[0]["messages"][1]["content"]
             p2_prompt = http_calls[1]["messages"][1]["content"]
             leftovers = [p.name for p in scratch.iterdir() if p.name.startswith("_ai_") or p.name.startswith("tmp_")]
@@ -1887,6 +1916,9 @@ def t22():
                 "合并标题": text.startswith("# two_pages") and "## 第 1 页" in text and "## 第 2 页" in text,
                 "两页内容": "# 第一页标题" in text and "# 第二页标题" in text and "| 张三 | 12 |" in text,
                 "临时图清理": not leftovers,
+                "md排第一": Path(outs[0]).suffix == ".md",
+                "每页页面图资产真实可打开": page_imgs_ok,
+                "每页md相对链接对应": page_links_ok,
             }
             record("T22", name, all(checks.values()), f"{checks}; chars={len(text)}; leftovers={leftovers}; out={outs[0]}")
         finally:
@@ -2173,9 +2205,201 @@ def t27():
         record("T27", name, False, f"{type(exc).__name__}: {exc}")
 
 
+def t28():
+    name = "AI 去噪：空图片占位/页脚(日期/页码/短校名)/手机状态栏/重复行块被清，正文表格保留；图片源输出 ai_src 资产并回退也附图"
+    try:
+        from PIL import Image
+        from core.job import Job
+        from engines.base import JobContext, ConversionError
+        import engines.ai_md_engine as am
+
+        # 1) 纯函数：直接验证清理规则
+        raw = "\n".join([
+            "16:47", "5G", "41%",
+            "# 1.树与生成树",
+            "## 最小生成树",
+            "对无向图的每一条边e附加一个实数w(e)，称作边e的权。",
+            "左侧图为带权无向图，边标注权重。图中可见“避霉大学”字样及日期“2026年11月18日星期三”，页码“22”。",
+            "截图顶部状态栏显示时间“16:47”，网络信息“5G”，电量“41%”。",
+            "重复行", "重复行",
+            "重复块A", "", "重复块A", "",
+            "| 名称 | 值 |", "|---|---|", "| 甲 | 1 |",
+            "## 图例",
+            "![图示](#)",
+            "![空图]()",
+            "2026年11月18日星期三", "22", "避霉大学", "避霉大学", "",
+        ])
+        cleaned = am._clean_md_output(raw)
+        pure_ok = (
+            "![图示](#)" not in cleaned and "![空图]()" not in cleaned
+            and "2026年11月18日" not in cleaned and "避霉大学" not in cleaned
+            and "16:47" not in cleaned and "\n5G" not in cleaned and "41%" not in cleaned
+            and "## 图例" not in cleaned
+            and cleaned.count("重复行") == 1 and cleaned.count("重复块A") == 1
+            and "# 1.树与生成树" in cleaned and "## 最小生成树" in cleaned
+            and "对无向图的每一条边e附加一个实数w(e)" in cleaned
+            and "左侧图为带权无向图" in cleaned and "状态栏" not in cleaned and "图中可见" not in cleaned
+            and "| 名称 | 值 |" in cleaned and "| 甲 | 1 |" in cleaned
+        )
+        keep_valid = am._clean_md_output("# T\n\n![ok](ai_src_abc.jpg)\n")
+        keep_valid_ok = "![ok](ai_src_abc.jpg)" in keep_valid
+        body_safe = am._clean_md_output("# T\n\n第一段正文\n\n辽宁大学是一所大学\n\n最后正文\n")
+        body_safe_ok = "第一段正文" in body_safe and "最后正文" in body_safe and "辽宁大学是一所大学" in body_safe
+        # 中间表格里的孤立数字/日期样式不能被误删
+        mid_table = am._clean_md_output("# T\n\n| 项目 | 日期 |\n|---|---|\n| 甲 | 22 |\n| 乙 | 2026年11月18日星期三 |\n\n正文结尾。\n")
+        mid_ok = "| 甲 | 22 |" in mid_table and "| 乙 | 2026年11月18日星期三 |" in mid_table
+
+        # 2) 图片源：mock AI 返回带空占位+页脚+重复的内容 → 引擎输出 md+资产
+        tmp = ROOT / "tmp" / ("v12_aimd_fig_" + uuid.uuid4().hex[:6])
+        tmp.mkdir(parents=True, exist_ok=True)
+        img = tmp / "shot.png"
+        Image.new("RGB", (160, 100), "white").save(img)
+
+        def fake_ensure(**kw):
+            return True, "", {"models": [{"name": "qwen3-vl:4b-instruct"}]}
+
+        def fake_ocr(rapid, ctx_, image, label, started, state):
+            return "OCR 参考：树与生成树 最小生成树"
+
+        def fake_http(url, payload=None, timeout=5.0):
+            return 200, {"message": {"content": raw}}
+
+        restore = _aimd_patches(am, _ensure_ollama=fake_ensure, _ocr_reference=fake_ocr, _http_json=fake_http)
+        try:
+            scratch = tmp / "s1"; scratch.mkdir()
+            job = Job(src=str(img), target="ai_md", output_dir=str(tmp / "out"))
+            logs = []
+            ctx = JobContext(job, scratch, threading.Event(), log=logs.append, progress=lambda v: None, config={})
+            outs = am.AIMarkdownEngine().convert(job, ctx)
+            text = Path(outs[0]).read_text(encoding="utf-8")
+            assets = [Path(p) for p in outs[1:]]
+            link = f"![原图]({assets[0].name})" if len(assets) == 1 else "![原图](缺失)"
+            asset_ok = (len(assets) == 1 and assets[0].name.startswith("ai_src_") and assets[0].suffix == ".jpg"
+                        and assets[0].exists() and assets[0].stat().st_size > 0)
+            if asset_ok:
+                with Image.open(assets[0]) as _im:
+                    _im.verify()
+            scratch_temps = [p.name for p in scratch.iterdir() if p.name.startswith("tmp_") or p.name.startswith("_")]
+            img_checks = {
+                "md排第一": Path(outs[0]).suffix == ".md",
+                "图片资产真实可打开": asset_ok,
+                "md引用资产": link in text and text.rstrip().endswith(link) and "## 原图" in text,
+                "输出文本无空占位/页脚": all(k not in text for k in ("![图示](#)", "![空图]()", "2026年11月18日", "避霉大学")),
+                "输出文本无重复": text.count("重复行") == 1 and text.count("重复块A") == 1,
+                "正文表格保留": "对无向图的每一条边e附加一个实数w(e)" in text and "| 甲 | 1 |" in text,
+                "scratch无临时残图": not scratch_temps,
+            }
+            # 3) AI 失败回退也附原图资产
+            def fail_http(url, payload=None, timeout=5.0):
+                raise ConversionError("本地 AI 请求超时（180 秒）：mock")
+            am._http_json = fail_http
+            scratch2 = tmp / "s2"; scratch2.mkdir()
+            job2 = Job(src=str(img), target="ai_md", output_dir=str(tmp / "out2"))
+            ctx2 = JobContext(job2, scratch2, threading.Event(), log=lambda m: None, progress=lambda v: None, config={})
+            outs2 = am.AIMarkdownEngine().convert(job2, ctx2)
+            text2 = Path(outs2[0]).read_text(encoding="utf-8")
+            fb_assets = [Path(p) for p in outs2[1:]]
+            fb_ok = (len(fb_assets) == 1 and fb_assets[0].exists() and fb_assets[0].name.startswith("ai_src_")
+                     and f"![原图]({fb_assets[0].name})" in text2 and "本地 AI 核验失败" in text2 and "OCR 参考" in text2)
+            checks = {"纯函数清理": pure_ok, "有效本地图保留": keep_valid_ok, "正文中间不被误删": body_safe_ok, "表格中间噪声不误删": mid_ok}
+            checks.update(img_checks)
+            checks["回退也附原图"] = fb_ok
+            record("T28", name, all(checks.values()), f"{checks}; chars={len(text)}; outs={[Path(p).name for p in outs]}; cleaned_head={cleaned[:60]!r}")
+        finally:
+            restore()
+            shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as exc:
+        record("T28", name, False, f"{type(exc).__name__}: {exc}")
+
+
+def t29():
+    name = "Obsidian：复制 .md 时同任务图片资产随库复制（含 Runner 加 (1) 时还原基础名），库内 md 链接有效"
+    try:
+        from PIL import Image
+        from core.runner import ConversionRunner
+        tmp = ROOT / "tmp" / ("v12_obs_fig_" + uuid.uuid4().hex[:6])
+        tmp.mkdir(parents=True, exist_ok=True)
+        md = tmp / "x.md"
+        md.write_text("# T\n\n![原图](ai_src_deadbeef.jpg)\n\n![第 1 页](ai_page_1_cafe1234.jpg)\n", encoding="utf-8")
+        a1 = tmp / "ai_src_deadbeef.jpg"
+        a2 = tmp / "ai_src_deadbeef (1).jpg"
+        Image.new("RGB", (20, 10), "red").save(a1, "JPEG")
+        Image.new("RGB", (20, 10), "red").save(a2, "JPEG")
+        vault1 = tmp / "vault1"; (vault1 / "格式转换").mkdir(parents=True)
+        vault2 = tmp / "vault2"; (vault2 / "格式转换").mkdir(parents=True)
+        logs = []
+        r = ConversionRunner(log_fn=lambda lv, msg: logs.append((lv, msg)))
+        r._config = {"obsidian_enabled": True, "obsidian_vault_dir": str(vault1), "obsidian_subdir": "格式转换"}
+        copied = r._post_obsidian([md, a1])
+        vmd = vault1 / "格式转换" / "x.md"
+        va = vault1 / "格式转换" / "ai_src_deadbeef.jpg"
+        ok1 = (len(copied) == 1 and vmd.exists() and va.exists() and va.read_bytes() == a1.read_bytes()
+               and "![原图](ai_src_deadbeef.jpg)" in vmd.read_text(encoding="utf-8"))
+        r._config = {"obsidian_enabled": True, "obsidian_vault_dir": str(vault2), "obsidian_subdir": "格式转换"}
+        copied2 = r._post_obsidian([md, a2])
+        va2 = vault2 / "格式转换" / "ai_src_deadbeef.jpg"
+        ok2 = len(copied2) == 1 and va2.exists() and va2.read_bytes() == a2.read_bytes()
+        record("T29", name, ok1 and ok2, f"首次复制={ok1}; (1)资产还原基础名={ok2}; copied={[Path(c).name for c in copied]}; logs={len(logs)}")
+        shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as exc:
+        record("T29", name, False, f"{type(exc).__name__}: {exc}")
+
+
+def t30():
+    name = "Runner 落盘：md 排第一 + 图片资产随后；同内容重复转换资产被加 (1) 时 md 相对链接仍指向存在的同内容文件"
+    try:
+        from PIL import Image
+        from core import registry
+        from core.job import Job
+        from core.runner import ConversionRunner
+        tmp = ROOT / "tmp" / ("v12_runner_fig_" + uuid.uuid4().hex[:6])
+        (tmp / "out").mkdir(parents=True, exist_ok=True)
+        src = tmp / "pic.png"
+        Image.new("RGB", (30, 20), "white").save(src)
+        link = "ai_src_abcd1234.jpg"
+
+        class _FakeEngine:
+            id = "ai_md"; name = "FakeAI"; priority = 1
+            def convert(self, job, ctx):
+                md = ctx.scratch_dir / "same.md"
+                md.write_text("# 标题\n\n正文\n\n![原图](" + link + ")\n", encoding="utf-8")
+                img = ctx.scratch_dir / link
+                Image.new("RGB", (30, 20), "blue").save(img, "JPEG")
+                return [md, img]
+
+        orig_engines_for = registry.engines_for
+        try:
+            registry.engines_for = lambda *a, **k: [_FakeEngine()]
+            jobs = []
+            for _ in range(2):
+                job = Job(src=str(src), target="ai_md", output_dir=str(tmp / "out"))
+                r = ConversionRunner(log_fn=lambda lv, msg: None)
+                r.start([job], "ai_md", merge=False)
+                r.join(60)
+                jobs.append(job)
+        finally:
+            registry.engines_for = orig_engines_for
+        checks = {}
+        checks["两次都成功"] = all(j.status == "success" for j in jobs)
+        checks["md排第一"] = all(len(j.outputs) == 2 and j.outputs[0].lower().endswith(".md") for j in jobs)
+        outs0 = [Path(x) for x in jobs[0].outputs]
+        outs1 = [Path(x) for x in jobs[1].outputs]
+        checks["首次资产名"] = len(outs0) == 2 and outs0[1].name == link
+        checks["重复资产加(1)"] = len(outs1) == 2 and outs1[1].name == "ai_src_abcd1234 (1).jpg"
+        target0 = outs0[0].parent / link
+        target1 = outs1[0].parent / link
+        checks["md链接指向存在文件"] = target0.exists() and target1.exists() and target0.stat().st_size > 0
+        checks["两次资产内容一致"] = len(outs0) == 2 and len(outs1) == 2 and outs0[1].read_bytes() == outs1[1].read_bytes()
+        checks["md内容引用基础名"] = all(f"![原图]({link})" in Path(j.outputs[0]).read_text(encoding="utf-8") for j in jobs)
+        record("T30", name, all(checks.values()), f"{checks}; run1={[p.name for p in outs0]}; run2={[p.name for p in outs1]}")
+        shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as exc:
+        record("T30", name, False, f"{type(exc).__name__}: {exc}")
+
+
 def main():
     t0 = time.time()
-    for fn in (t1, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27):
+    for fn in (t1, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30):
         try:
             fn()
         except Exception as exc:

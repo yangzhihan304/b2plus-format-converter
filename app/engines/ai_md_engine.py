@@ -1,4 +1,4 @@
-"""本地 AI 整理（v1.3 本地 AI 整理 / 先引擎后核验）：图片/截图、扫描 PDF → 结构化 Markdown。
+"""本地 AI 整理（v1.3+ 本地 AI 整理 / 先引擎后核验）：图片/截图、扫描 PDF → 结构化 Markdown + 图片资产。
 
 流程（固定「先引擎再核验」）：
 - 图片（png/jpg/jpeg/bmp/tif/tiff/webp）：先用 RapidOCR 识别出参考文本（复用
@@ -10,6 +10,19 @@
 - 模型只在 prompt 中被告知：参考文本可能含 OCR 错字/噪声/丢失表格结构，仅用于核对字符，
   版式、阅读顺序、标题层级、表格行列一律以图片为准；只输出 Markdown、不要代码围栏、不解释、
   不编造、不确定标 ⚠。
+- **图片真正进 Markdown（v1.3.1）**：图片源会把归一化后的源图另存为 JPEG 资产
+  ``ai_src_<sha256前8位>.jpg``，在 Markdown 末尾加 ``## 原图`` + ``![原图](ai_src_xxxx.jpg)``；
+  PDF 逐页另存约 140 DPI JPEG 资产 ``ai_page_<页号>_<sha256前8位>.jpg``，在该页 Markdown
+  末尾加 ``![第 N 页](ai_page_N_xxxx.jpg)``（文本页也输出页面图）。引擎 ``convert()`` 返回
+  ``[md, 图片1, 图片2, ...]``，md 永远排第一；Runner 按列表逐个 ``_install_output`` 落盘。
+  资产名由内容 hash 决定：同内容重复转换时若被 Runner 加 `` (1)``，md 链接仍指向原基础名
+  的**同内容**旧文件（能正常显示）；两个页面图内容完全相同也会共用同一基础名（显示同一页，
+  内容一致）。若输出目录已有同名但**不同内容**的文件（8 位 hash 碰撞或用户文件恰好同名），
+  链接会指到旧文件——概率极低，属已知局限。
+- **去噪/去空占位**：``_clean_md_output`` 删除 ``![..](#)`` / ``![]()`` 等空图片占位；只在文档
+  首尾连续区域清除页脚/页眉噪声（日期、孤立页码、≤8 字且以大学/学院结尾的短校名行、手机
+  状态栏时间/5G/电量），不删正文/表格中间内容；压掉连续重复行与重复块（表格行不参与去重）；
+  删除没有正文的尾部二级及以下空标题（如只剩空占位的 ``## 图例``）。
 
 健壮性：
 - 可用性（``available()``）以本机 Ollama 服务 + 模型 ``qwen3-vl:4b-instruct`` 为准；服务未运行时
@@ -30,8 +43,11 @@ AI 整理结果可能仍有个别字符不确定（会标 ⚠），重要内容�
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -74,6 +90,9 @@ _MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _MAX_IMAGE_SIDE = 2600
 _AUTOSTART_COOLDOWN = 20.0
 _PROBE_TIMEOUT = 1.2
+_ASSET_DPI = 140                  # PDF 输出页面图 DPI（约 120–150，控制体积）
+_ASSET_JPEG_QUALITY = 85
+_IMAGE_ASSET_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 
 SYSTEM_PROMPT = (
     "你是严谨的视觉文档整理助手。只依据图片与用户提供的引擎参考文本整理，"
@@ -94,6 +113,7 @@ SCREENSHOT_PROMPT_TEMPLATE = """请把这张 Windows 屏幕截图 / 图片整理
 7. 去重与章节约束：页面是 GitHub 仓库截图时，只输出这些章节（按需）：仓库概况、仓库文件列表、发布与软件包、仓库描述、页面导航/任务栏说明；同一信息只输出一次（Stars/Forks/Watchers/许可证/语言/贡献者等不再在后续章节重复；不要再输出“项目详情”“项目版本”“语言统计”“其他信息”等额外章节）。输出完整后立即停止，不要重新开始或重复任何章节、条目或表格。
 8. 简体中文；文件名、提交说明、英文术语保留画面原文。
 9. 文件列表如被底部任务栏截断，注明“截图可见部分”。
+10. 不要输出无法引用的图片占位或空链接（如 ![图示](#)、![]()）；图由系统在文末附加原图，正文用文字概括图示要点即可，不要编造图上没有的数字。
 
 === {engine_name} 参考文本（可能含错字/噪声，仅作字符核对）===
 {reference}
@@ -113,6 +133,7 @@ DOC_PROMPT_TEMPLATE = """请把这一页文档图片整理成结构化 Markdown�
 没有表格不要虚构表格。
 5. 逐字保留标题、数字、英文、标点和正文措辞；忽略纯图标、窗口控制按钮等噪声。
 6. 去重：同一内容只输出一次，不要重复任何章节、段落或表格；输出完整后立即停止。
+7. 不要输出无法引用的图片占位或空链接（如 ![图示](#)、![]()）；页面图由系统在每页 Markdown 末尾附加，正文用文字概括图示要点即可，不要编造图上没有的数字。
 
 === {engine_name} 参考文本（已丢失表格/版式，仅作参考）===
 {reference}
@@ -350,6 +371,199 @@ def _clean_ai_content(raw: str) -> str:
     return text
 
 
+# ---------- Markdown 去噪纯函数（便于单测） ----------
+_EMPTY_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\n]*)\)")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+")
+_DATE_CN_RE = re.compile(r"^\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*(?:星期[一二三四五六日天])?$")
+_DATE_NUM_RE = re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s*(?:星期[一二三四五六日天])?$")
+_PAGE_NO_RE = re.compile(r"^(?:[-—–·•]\s*)?\d{1,4}(?:\s*[-—–·•])?$|^第\s*\d+\s*页(?:\s*/\s*共?\s*\d+\s*页)?$")
+_SCHOOL_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z]{2,6}(?:大学|学院)$")
+_STATUS_RE = re.compile(r"^(?:(?:\d{1,2}:\d{2}|[2345]G|Wi-?Fi|\d{1,3}%|LTE)[\s|·•,，/]*)+$", re.I)
+_DATE_EMBED_RE = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}")
+_SCHOOL_INLINE_RE = re.compile(r"[\u4e00-\u9fff]{2,6}(?:大学|学院)")
+_SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])")
+_CHROME_CUES = ("页码", "页脚", "页眉", "状态栏", "字样", "截图", "图中可见", "标注", "显示")
+_STATUS_CUES = ("状态栏", "电量", "信号", "网络信息", "截图顶部", "顶部状态栏", "手机状态栏", "系统状态栏")
+
+
+def _is_empty_image_target(target: str) -> bool:
+    t = str(target or "").strip()
+    return (not t) or t in ("#", '""', "''") or t.startswith("#")
+
+
+def _remove_empty_image_placeholders(text: str) -> str:
+    """删除 target 为空 / '#' / 锚点的图片占位（如 ![图示](#)、![]()）；保留有效本地图片链接。"""
+    return _EMPTY_IMG_RE.sub(lambda m: "" if _is_empty_image_target(m.group(1)) else m.group(0), str(text or ""))
+
+
+def _chrome_text(line: str) -> str:
+    s = str(line or "").strip().replace("\u200b", "").strip()
+    s = re.sub(r"^>\s*", "", s)
+    s = re.sub(r"^[-*+]\s+", "", s)
+    s = s.strip("*_` ").strip()
+    return s
+
+
+def _is_chrome_line(line: str) -> bool:
+    """页脚/页眉噪声判定：日期、孤立页码、短校名、手机状态栏时间/信号/电量。不匹配普通正文/表格。"""
+    s = _chrome_text(line)
+    if not s or s.startswith("|") or s.startswith("#"):
+        return False
+    if len(s) > 40:
+        return False
+    if _DATE_CN_RE.match(s) or _DATE_NUM_RE.match(s) or _PAGE_NO_RE.match(s) or _SCHOOL_RE.match(s):
+        return True
+    if _STATUS_RE.fullmatch(s):
+        return True
+    return False
+
+
+def _is_chrome_sentence(sentence: str) -> bool:
+    """正文句子里的页脚/状态栏描述（AI 偶发把噪声写进说明文字）：仅在带明显 chrome 线索时删，避免误删正文。"""
+    q = str(sentence or "").strip()
+    if not q:
+        return False
+    # 日期 + 页码/字样/截图/标注等线索（如“图中可见‘XX大学’字样及日期 2026年11月18日星期三，页码 22。”）
+    if _DATE_EMBED_RE.search(q) and any(c in q for c in _CHROME_CUES):
+        return True
+    # 校名 + 字样/校名/水印/页脚/页眉/logo/图标
+    if _SCHOOL_INLINE_RE.search(q) and any(c in q for c in ("字样", "校名", "水印", "页脚", "页眉", "logo", "Logo", "图标")):
+        return True
+    # 状态栏描述 + 时间/电量/信号/网络标识
+    if any(c in q for c in _STATUS_CUES):
+        if (re.search(r"\d{1,2}:\d{2}", q) or re.search(r"\d{1,3}\s*%", q)
+                or re.search(r"[2345]G(?![A-Za-z0-9])", q) or "KB/s" in q or "kb/s" in q):
+            return True
+    return False
+
+
+def _remove_chrome_sentences(text: str) -> str:
+    """按句子清除嵌入正文的页脚/手机状态栏描述（表格行不动；保留其余正文句子）。"""
+    out = []
+    for line in str(text or "").split("\n"):
+        if line.lstrip().startswith("|"):
+            out.append(line)
+            continue
+        parts = _SENT_SPLIT_RE.split(line)
+        kept = [p for p in parts if p and not _is_chrome_sentence(p)]
+        new_line = "".join(kept).strip()
+        if new_line:
+            out.append(new_line)
+        elif not line.strip():
+            out.append("")
+    return "\n".join(out)
+
+
+def _strip_page_chrome(lines: list) -> list:
+    """只清除文档**首尾连续出现**的页脚/页眉噪声块，正文/表格中间内容一律不动。"""
+    lines = list(lines)
+    start = 0
+    end = len(lines)
+    while start < end:
+        if not lines[start].strip() or _is_chrome_line(lines[start]):
+            start += 1
+            continue
+        break
+    while end > start:
+        if not lines[end - 1].strip() or _is_chrome_line(lines[end - 1]):
+            end -= 1
+            continue
+        break
+    return lines[start:end]
+
+
+def _collapse_duplicates(lines: list) -> list:
+    """压掉连续重复行/重复块（模型偶发重复）；以 | 开头的表格行不参与去重，避免误删合法同值行。"""
+    out = []
+    for raw in lines:
+        ln = str(raw).rstrip()
+        if not ln.strip():
+            if not out or not out[-1].strip():
+                continue
+            out.append("")
+            continue
+        is_table = ln.lstrip().startswith("|")
+        k = len(out) - 1
+        while k >= 0 and not out[k].strip():
+            k -= 1
+        if k >= 0 and not is_table and out[k].strip() == ln.strip():
+            while out and not out[-1].strip():
+                out.pop()
+            continue
+        out.append(ln)
+    text = "\n".join(out).strip("\n")
+    for _ in range(4):
+        blocks = re.split(r"\n\s*\n", text)
+        new = []
+        for b in blocks:
+            b = b.strip("\n")
+            if not b.strip():
+                continue
+            is_table_block = all(x.lstrip().startswith("|") for x in b.splitlines() if x.strip())
+            if new and not is_table_block and new[-1].strip() == b.strip():
+                continue
+            new.append(b)
+        new_text = "\n\n".join(new)
+        if new_text == text:
+            break
+        text = new_text
+    out2 = []
+    for ln in text.split("\n"):
+        is_table = ln.lstrip().startswith("|")
+        if not ln.strip():
+            if not out2 or not out2[-1].strip():
+                continue
+            out2.append("")
+            continue
+        k = len(out2) - 1
+        while k >= 0 and not out2[k].strip():
+            k -= 1
+        if k >= 0 and not is_table and out2[k].strip() == ln.strip():
+            while out2 and not out2[-1].strip():
+                out2.pop()
+            continue
+        out2.append(ln)
+    return out2
+
+
+def _drop_empty_headings(lines: list) -> list:
+    """删除没有正文的二~六级标题（如占位符被删后只剩空的 '## 图例'）；一级标题保留（文档主标题常见）。"""
+    lines = list(lines)
+    changed = True
+    while changed:
+        changed = False
+        i = 0
+        while i < len(lines):
+            m = _HEADING_RE.match(lines[i].strip())
+            if m and len(m.group(1)) >= 2:
+                j = i + 1
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
+                if j >= len(lines) or _HEADING_RE.match(lines[j].strip()):
+                    del lines[i]
+                    changed = True
+                    continue
+            i += 1
+    return lines
+
+
+def _clean_md_output(text: str) -> str:
+    """AI 输出后处理：去空图片占位 → 去连续重复 → 仅首尾清页脚/页眉噪声 → 删除尾部空小节 → 修剪空白。"""
+    t = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    t = _remove_empty_image_placeholders(t)
+    t = _remove_chrome_sentences(t)
+    lines = _collapse_duplicates(t.split("\n"))
+    lines = _strip_page_chrome(lines)
+    lines = _collapse_duplicates(lines)
+    lines = _drop_empty_headings(lines)
+    lines = _strip_page_chrome(lines)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
 def _call_ollama(image_bytes: bytes, reference: str, engine_name: str, num_predict: int,
                  kind: str = "屏幕截图/图片", page_note: str = "") -> str:
     """发送原图 + 参考文本；返回清理后的 Markdown 正文（失败抛中文 ConversionError）。"""
@@ -374,6 +588,7 @@ def _call_ollama(image_bytes: bytes, reference: str, engine_name: str, num_predi
     }
     _st, resp = _http_json(_base_url() + "/api/chat", payload, timeout=_AI_TIMEOUT)
     content = _clean_ai_content(((resp or {}).get("message") or {}).get("content", ""))
+    content = _clean_md_output(content)
     if not content:
         raise ConversionError("本地 AI 返回空内容（可能模型异常或上下文不足）")
     return content
@@ -439,6 +654,74 @@ def _prepare_image_for_ai(ctx, path: Path, tag: str = ""):
     except Exception as exc:  # noqa: BLE001
         _unlink(tmp)
         raise ConversionError(f"图片预处理失败（{path.name}）：{_short(exc, 200)}")
+
+
+def _write_asset(ctx, data: bytes, prefix: str, page_no: int = None, ext: str = ".jpg"):
+    """把资产字节写到 scratch，文件名 = 前缀_<页号可选>_<sha256前8位>.<ext>（最终输出名即此名）。"""
+    digest = hashlib.sha256(data).hexdigest()[:8]
+    if page_no is None:
+        name = f"ai_src_{digest}{ext}"
+    else:
+        name = f"ai_page_{int(page_no)}_{digest}{ext}"
+    path = Path(ctx.scratch_dir) / name
+    path.write_bytes(data)
+    return path, name
+
+
+def _make_image_asset(ctx, src: Path):
+    """图片源：把归一化后的源图另存为 JPEG 资产（最长边 ≤2600，白底，质量 90）；返回 (path, name)。"""
+    src = Path(src)
+    try:
+        from PIL import Image
+    except Exception:  # noqa: BLE001  Pillow 缺失时退回原始字节（扩展名按源格式）
+        raw = src.read_bytes()
+        ext = src.suffix.lower() or ".jpg"
+        return _write_asset(ctx, raw, "ai_src", None, ext)
+    try:
+        with Image.open(src) as im:
+            try:
+                im.seek(0)   # 多帧 TIFF 只取首帧
+            except Exception:  # noqa: BLE001
+                pass
+            im.load()
+            if im.mode in ("RGBA", "LA", "P"):
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                out = bg
+            else:
+                out = im.convert("RGB")
+            w, h = out.size
+            longest = max(w, h)
+            if longest > _MAX_IMAGE_SIDE:
+                scale = float(_MAX_IMAGE_SIDE) / float(longest)
+                out = out.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+            buf = io.BytesIO()
+            out.save(buf, format="JPEG", quality=90, optimize=True)
+            data = buf.getvalue()
+        return _write_asset(ctx, data, "ai_src", None, ".jpg")
+    except Exception as exc:  # noqa: BLE001
+        raise ConversionError(f"生成原图资产失败（{src.name}）：{_short(exc, 200)}")
+
+
+def _make_page_asset(ctx, page, page_no: int):
+    """PDF 页面：按 ~140 DPI 渲染为 JPEG 资产（质量 85，控制体积）；返回 (path, name)。"""
+    try:
+        from PIL import Image
+        pix = page.get_pixmap(dpi=_ASSET_DPI, alpha=False)
+        img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=_ASSET_JPEG_QUALITY, optimize=True)
+        data = buf.getvalue()
+    except Exception as exc:  # noqa: BLE001
+        raise ConversionError(f"生成第 {page_no} 页图片资产失败：{_short(exc, 200)}")
+    return _write_asset(ctx, data, "ai_page", page_no, ".jpg")
+
+
+def _with_source_image(md_text: str, asset_name: str) -> str:
+    """图片源：在 AI 整理后的 Markdown 末尾追加系统附加的原图（真实相对链接）。"""
+    body = str(md_text or "").rstrip()
+    return f"{body}\n\n## 原图\n\n![原图]({asset_name})\n"
 
 
 def _ocr_reference(rapid_engine, ctx, image: Path, label: str, started: float, state: dict):
@@ -530,17 +813,18 @@ class AIMarkdownEngine(EngineAdapter):
         started = time.monotonic()
         rapid = _ocr.RapidOCREngine()
         if ext == "pdf":
-            content = self._convert_pdf(ctx, src, rapid, started)
+            content, assets = self._convert_pdf(ctx, src, rapid, started)
         else:
-            content = self._convert_image(ctx, src, rapid, started)
+            content, assets = self._convert_image(ctx, src, rapid, started)
         ctx.check_cancel()
         out = ctx.temp_out("md")
         _ocr._write_text_atomic(ctx, out, "md", content)
         ctx.progress(0.99)
-        return [out]
+        # md 必须排第一（UI 双击/打开输出文件夹/历史摘要用 job.outputs[0]）；其后为图片资产
+        return [out] + [Path(p) for p in assets]
 
     # ---------- 单张图片 ----------
-    def _convert_image(self, ctx, src: Path, rapid, started: float) -> str:
+    def _convert_image(self, ctx, src: Path, rapid, started: float):
         state = {"ocr_called": False, "ocr_failed": False}
         ctx.log(f"AI 整理：先用 RapidOCR 识别图片 {src.name}")
         ctx.progress(0.05)
@@ -556,19 +840,25 @@ class AIMarkdownEngine(EngineAdapter):
                     kind="屏幕截图/图片",
                 )
                 ctx.check_cancel()
-                ctx.progress(0.97)
-                return content.strip() + "\n"
             except CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 reason = _short(exc, 200)
                 _warn(ctx, f"图片 {src.name} 的本地 AI 核验失败，已回退 RapidOCR 基础文本：{reason}")
-                return f"# {src.stem}\n\n{_fallback_md(base, 'RapidOCR', reason)}\n"
+                content = f"# {src.stem}\n\n{_fallback_md(base, 'RapidOCR', reason)}"
+            ctx.progress(0.90)
         finally:
             _unlink(tmp)
+        # 图片真正进 Markdown：先另存原图资产，再追加 ## 原图 + 相对链接（链接名 = 输出文件名）
+        asset_path, asset_name = _make_image_asset(ctx, src)
+        ctx.log(f"AI 整理：已附加原图资产 {asset_name}（{asset_path.stat().st_size} B）")
+        content = _with_source_image(content.strip(), asset_name)
+        ctx.check_cancel()
+        ctx.progress(0.97)
+        return content, [asset_path]
 
     # ---------- PDF 逐页 ----------
-    def _convert_pdf(self, ctx, src: Path, rapid, started: float) -> str:
+    def _convert_pdf(self, ctx, src: Path, rapid, started: float):
         try:
             fitz = _ocr._load_fitz()
         except Exception as exc:  # noqa: BLE001
@@ -582,6 +872,7 @@ class AIMarkdownEngine(EngineAdapter):
                 f"无法打开 PDF {src.name}：文件可能已损坏或不是有效的 PDF（{_short(exc, 160)}）"
             )
         page_blocks = []
+        assets = []
         try:
             if getattr(doc, "needs_pass", False):
                 raise ConversionError(f"PDF 已加密（需要密码），无法处理：{src.name}")
@@ -636,7 +927,11 @@ class AIMarkdownEngine(EngineAdapter):
                         reason = _short(exc, 200)
                         _warn(ctx, f"{label} 的本地 AI 核验失败，已回退 {engine_name} 基础文本：{reason}")
                         page_md = _fallback_md(base, engine_name, reason)
-                    page_blocks.append(page_md.strip())
+                    # 每页都输出页面图资产（~140 DPI JPEG，文本页也输出）并在该页 Markdown 引用
+                    asset_path, asset_name = _make_page_asset(ctx, page, i + 1)
+                    assets.append(asset_path)
+                    ctx.log(f"AI 整理：{label} 已附页面图资产 {asset_name}（{asset_path.stat().st_size} B）")
+                    page_blocks.append(f"{page_md.strip()}\n\n![第 {i + 1} 页]({asset_name})")
                     ctx.progress(0.02 + 0.94 * (i + 1) / pages)
                 finally:
                     _unlink(png)
@@ -644,7 +939,7 @@ class AIMarkdownEngine(EngineAdapter):
             blocks = [f"# {src.stem}"]
             for idx, text in enumerate(page_blocks, 1):
                 blocks.append(f"## 第 {idx} 页\n\n{text}")
-            return "\n\n".join(blocks) + "\n"
+            return "\n\n".join(blocks) + "\n", assets
         finally:
             try:
                 doc.close()
