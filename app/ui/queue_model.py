@@ -41,6 +41,9 @@ class QueueModel:
         self.last_duplicates = 0
         self.last_unsupported = 0
         self.last_hidden = 0
+        # v1.2：最近一次 add_paths 里「不存在 / 不是本机文件」的路径数（如从压缩包内部
+        # 或临时位置拖出的虚拟路径），供界面给出明确原因。
+        self.last_nonexistent = 0
 
     # ---------- 添加 ----------
     def add_paths(self, paths: Iterable[str]) -> int:
@@ -53,6 +56,7 @@ class QueueModel:
         """
         before = len(self.jobs)
         self.last_added = self.last_duplicates = self.last_unsupported = self.last_hidden = 0
+        self.last_nonexistent = 0
         if paths is None:
             return 0
         if isinstance(paths, (str, bytes, os.PathLike)):
@@ -64,12 +68,16 @@ class QueueModel:
             try:
                 path = os.path.abspath(str(raw))
             except (OSError, ValueError):
+                self.last_nonexistent += 1
                 continue
             if os.path.isdir(path):
                 self._add_directory(path, supported_exts)
             elif os.path.isfile(path):
                 self._add_file(path)
-            # 不存在的路径直接忽略（例如失效的快捷方式）
+            else:
+                # 不存在的路径不加入队列（例如失效的快捷方式、压缩包内部的虚拟路径），
+                # 但计数以便界面告诉用户「为什么没加进来」。
+                self.last_nonexistent += 1
         self.last_added = len(self.jobs) - before
         return self.last_added
 

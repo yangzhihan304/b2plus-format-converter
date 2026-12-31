@@ -3,8 +3,9 @@
 - 引擎路径可留空：由各引擎在 PATH / 常见安装位置自动探测
   （OCR Python、yt-dlp、Docling Python、ASR Python/脚本也存 engine_paths）；
 - v1.2：「允许联网」仅用于 YouTube→Markdown 与 网页/GitHub→Markdown（默认关闭，
-  开启后仍需在各自对话框中再次勾选确认才会联网）；其它功能与 Obsidian 复制全部本地离线，
-  AI 仍未启用（置灰），不保存任何密钥；
+  开启后仍需在各自对话框中再次勾选确认才会联网）；其它功能与 Obsidian 复制全部本地离线；
+- v1.3：新增本地 AI 整理（Markdown）——纯本机 Ollama（默认 127.0.0.1:11434 / qwen3-vl:4b-instruct），
+  默认可用、不联网、不填 key；云端 AI 服务仍不启用（置灰），不保存任何密钥。Ollama 地址/模型可留空用默认；
 - Obsidian 库：仅本地复制 .md，由 runner 在 Markdown 成功后执行，本对话框只保存配置。
 """
 from __future__ import annotations
@@ -161,24 +162,47 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(
             privacy,
             text=("开启后仍需在各自对话框（YouTube→MD / 网页→MD）中再次勾选确认才会联网。"
-                  "v1.2 其它功能与 Obsidian 复制仍全部本地离线，AI 仍未启用；"
+                  "其它功能与 Obsidian 复制均本地离线；本地 AI 整理只使用本机 Ollama、不联网，云端 AI 仍未启用；"
                   "「一键自检」也只使用本地临时样本。"),
             foreground="#8A4B08",
             wraplength=660,
             justify="left",
         ).grid(row=2, column=0, sticky="w", pady=(4, 0))
 
-        ai_frame = ttk.LabelFrame(privacy, text="AI 服务（未启用）", padding=8)
+        ai_frame = ttk.LabelFrame(privacy, text="AI 服务（本地 AI 整理默认启用，纯本机）", padding=8)
         ai_frame.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        ai_frame.columnconfigure(1, weight=1)
         self.ai_var = tk.BooleanVar(master=self, value=False)
         ttk.Checkbutton(
-            ai_frame, text="启用 AI 服务（未启用）", variable=self.ai_var, state="disabled"
-        ).grid(row=0, column=0, sticky="w")
+            ai_frame, text="启用云端 AI 服务（未启用）", variable=self.ai_var, state="disabled"
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(
             ai_frame,
-            text="v1.2 仍不包含 AI 功能，仅预留接口位；不会保存任何密钥。",
-            foreground="#6B7280",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+            text=("本地 AI 整理（Markdown）默认可用：图片/截图、扫描 PDF 先用 RapidOCR / PyMuPDF 取基础文本，"
+                  "再由本机 Ollama 的 qwen3-vl:4b-instruct 核验并整理为结构化 Markdown；纯本机 127.0.0.1，"
+                  "不联网、不填 key。云端 AI 服务仍不启用，仅预留接口位；不会保存任何密钥。"),
+            foreground="#065F46",
+            wraplength=660,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ttk.Label(
+            ai_frame, text="Ollama 地址（留空用默认 http://127.0.0.1:11434）", width=46, anchor="w"
+        ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.ollama_url_var = tk.StringVar(
+            master=self, value=str(self._cfg.get("ollama_url") or "")
+        )
+        ttk.Entry(ai_frame, textvariable=self.ollama_url_var, width=36).grid(
+            row=2, column=1, sticky="ew", pady=(6, 0)
+        )
+        ttk.Label(
+            ai_frame, text="模型（留空用默认 qwen3-vl:4b-instruct）", width=46, anchor="w"
+        ).grid(row=3, column=0, sticky="w", pady=(3, 0))
+        self.ollama_model_var = tk.StringVar(
+            master=self, value=str(self._cfg.get("ollama_model") or "")
+        )
+        ttk.Entry(ai_frame, textvariable=self.ollama_model_var, width=36).grid(
+            row=3, column=1, sticky="ew", pady=(3, 0)
+        )
 
         # ---------- Obsidian 库（v1.1） ----------
         obsidian = ttk.LabelFrame(outer, text="Obsidian 库", padding=10)
@@ -365,9 +389,12 @@ class SettingsDialog(tk.Toplevel):
                 timeout_seconds=timeout,
                 pdf_dpi=dpi,
                 jpeg_quality=quality,
-                # v1.2：联网开关可勾选（仅 YouTube→Markdown 与 网页/GitHub→Markdown 使用）；AI 仍始终关闭
+                # v1.2：联网开关可勾选（仅 YouTube→Markdown 与 网页/GitHub→Markdown 使用）；
+                # 云端 AI 服务始终关闭；本地 AI 整理（Markdown）默认可用，不走 ai_enabled
                 network_allowed=bool(self.network_var.get()),
                 ai_enabled=False,
+                ollama_url=self.ollama_url_var.get().strip().rstrip("/"),
+                ollama_model=self.ollama_model_var.get().strip(),
                 # v1.1：Obsidian 库（只影响 Markdown 完成后的本地额外复制；由 runner 执行）
                 obsidian_enabled=bool(self.obsidian_enabled_var.get()),
                 obsidian_vault_dir=self.obsidian_vault_var.get().strip().strip('"'),
@@ -381,7 +408,7 @@ class SettingsDialog(tk.Toplevel):
         except Exception:
             pass
         try:
-            logging_setup.write("INFO", "设置已保存（引擎路径 / 转换参数 / 隐私 / Obsidian 库）")
+            logging_setup.write("INFO", "设置已保存（引擎路径 / 转换参数 / 隐私 / 本地 AI 整理 / Obsidian 库）")
         except Exception:
             pass
         self.saved = True

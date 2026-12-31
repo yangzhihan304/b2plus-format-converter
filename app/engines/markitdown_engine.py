@@ -16,8 +16,11 @@ from engines.base import (
 )
 
 
+# 注意：MarkItDown 0.1.10 的 DocxConverter 只接受 .docx，没有 .doc 转换器。
+# 老式 .doc → md 由 doc_md_engine.py（LibreOffice 先转临时 docx 再交给 MarkItDown）声明与执行，
+# 这里不能再声明 "doc"，否则注册表会把不可用的引擎排进 doc→md 链。
 _SOURCE_EXTS = (
-    "pdf", "docx", "doc", "docm", "pptx", "ppsx", "xlsx", "xls", "xlsm",
+    "pdf", "docx", "docm", "pptx", "ppsx", "xlsx", "xls", "xlsm",
     "html", "htm", "csv", "json", "xml", "zip", "epub", "msg",
     "jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif", "txt",
 )

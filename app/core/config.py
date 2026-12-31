@@ -26,6 +26,9 @@ DEFAULTS = {
     "obsidian_enabled": False,        # Markdown 完成后额外复制一份到 Obsidian 库（本地复制，不联网）
     "obsidian_vault_dir": "",         # Obsidian 库根目录
     "obsidian_subdir": "格式转换",     # 库内子目录
+    # ---- v1.3 本地 AI 整理（可选覆盖；留空用默认，不是必填配置） ----
+    "ollama_url": "",                 # 留空 → http://127.0.0.1:11434（仅本机）
+    "ollama_model": "",               # 留空 → qwen3-vl:4b-instruct
 }
 
 _lock = threading.RLock()

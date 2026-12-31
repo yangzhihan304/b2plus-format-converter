@@ -29,6 +29,13 @@ from ui._v11_helpers import (
     load_queue_state,
     save_queue_state,
 )
+from ui._history_helpers import (
+    append_history,
+    build_history_entry,
+    history_path,
+    latest_success_dir,
+    load_history,
+)
 
 # tkinterdnd2 是可选依赖：导入失败时退回普通 tk.Tk，按钮添加仍然可用
 try:
@@ -46,13 +53,14 @@ except Exception:  # noqa: BLE001
 _BaseTk = TkinterDnD.Tk if _DND_IMPORTED else tk.Tk
 
 APP_TITLE = "格式转换 v1.2 — 本地处理 · 默认离线"
-PRIVACY_TEXT = "本地处理 · 联网默认关闭 · AI 未启用"
+PRIVACY_TEXT = "本地处理 · 联网默认关闭 · 本地 AI 整理已启用"
 NO_COMMON_HINT = "当前队列没有共同可用目标（混合类型请分批添加）"
 MERGE_HINT = "合并/打包模式：多个文件将合并成一个结果（至少 2 个文件）"
 MERGED_MIN_MSG = "合并/打包至少需要两个文件，请再添加文件，或改选单个转换的目标格式。"
 
 # 注册表里的逻辑目标 → 界面显示标签（未列出的用大写）
 TARGET_LABELS = {
+    "ai_md": "AI 整理（Markdown）",
     "extract": "解压到文件夹",
     "compress": "压缩（JPG）",
     "pdf_split": "拆分为多页 PDF",
@@ -235,6 +243,8 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         # ---------- 状态 ----------
         self._closing = False
         self._busy = False
+        self._root_dnd_ok = False
+        self._drop_dedupe = None
         self._after_id: str | None = None
         self._target = ""
         self._merge = False
@@ -249,6 +259,7 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         self._pdf_tools_dialog = None
         self._youtube_dialog = None
         self._webmd_dialog = None
+        self._history_dialog = None
         self._top_layout_mode = ""
         self._scene_style_now = "TButton"
         self._scene_metrics_ready = False
@@ -305,6 +316,7 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         # ---------- 界面 ----------
         self._build_ui()
         self._bind_dnd()
+        self._bind_paste()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         if not valid_geom:
@@ -317,8 +329,8 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
 
         self._log(
             "INFO",
-            "格式转换 v1.2 已就绪：本地处理、联网默认关闭，AI 未启用；"
-            "新增 网页/GitHub→Markdown 与 版面还原（Docling）。",
+            "格式转换 v1.2 已就绪：本地处理、联网默认关闭、本地 AI 整理已启用（纯本机 Ollama，"
+            "图片/扫描 PDF→结构化 Markdown）；另有 网页/GitHub→Markdown、版面还原（Docling）与 OCR 识别。",
         )
         if self._dnd_status_text:
             self._log("WARN", self._dnd_status_text)
@@ -469,9 +481,11 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         # ---------- 5 操作按钮 ----------
         actions = ttk.Frame(self)
         actions.grid(row=5, column=0, sticky="ew", padx=8, pady=3)
+        self._actions_frame = actions
         self._btn_start = ttk.Button(actions, text="开始转换", width=10, command=self._start)
         self._btn_cancel = ttk.Button(actions, text="取消", width=6, command=self._cancel, state="disabled")
         self._btn_open_out = ttk.Button(actions, text="打开输出文件夹", command=self._open_output_folder)
+        self._btn_history = ttk.Button(actions, text="历史", command=self._open_history)
         self._btn_health = ttk.Button(actions, text="自检", command=self._open_health)
         self._btn_settings = ttk.Button(actions, text="设置", command=self._open_settings)
         self._btn_pdf24 = ttk.Button(actions, text="打开 PDF24", command=self._open_pdf24)
@@ -480,6 +494,7 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
             self._btn_start,
             self._btn_cancel,
             self._btn_open_out,
+            self._btn_history,
             self._btn_health,
             self._btn_settings,
             self._btn_pdf24,
@@ -659,6 +674,21 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
                 logging_setup.write("WARN", f"注册拖拽目标失败：{exc}")
             except Exception:
                 pass
+            return
+        # v1.2：整个主窗口（根窗口）也注册为拖放目标——拖到按钮 / 空白区 / 输出框 / 日志
+        # 等任意位置都能入队；队列列表 tree 仍单独注册。tkdnd 只把 <<Drop>> 投递给光标下
+        # 最具体的已注册控件（tree 优先于根窗口）；若两级都收到同一次 drop，_on_drop 的
+        # 短时去重（相同 data 在 0.4s 内只处理一次）保证不会重复入队。
+        self._root_dnd_ok = False
+        try:
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<Drop>>", self._on_drop)
+            self._root_dnd_ok = True
+        except Exception as exc:  # noqa: BLE001
+            try:
+                logging_setup.write("WARN", f"注册根窗口拖拽目标失败（仅队列列表可拖入）：{exc}")
+            except Exception:
+                pass
 
     def _on_drop(self, event):
         """tkinterdnd2 <<Drop>> 回调（主线程）。返回 drop action 字符串。"""
@@ -673,8 +703,67 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         paths = self._parse_drop_paths(data)
         if not paths:
             return _DND_REFUSE
-        self._add_paths(paths, source="drop")
-        return _DND_COPY
+        # 同一次拖放被 tree 与根窗口两级都收到时只处理第一次（返回同样的 action）
+        now = time.monotonic()
+        last = self._drop_dedupe
+        if last is not None and last[0] == data and (now - last[1]) < 0.4:
+            return last[2]
+        added = self._add_paths(paths, source="drop")
+        action = _DND_COPY if added > 0 else _DND_REFUSE
+        # 时间戳在本次处理「结束」时记录：_add_paths 首次探测引擎目标可能耗时 >0.4s，
+        # 同一次拖放的重复投递总是紧接着第一次处理返回后到达，仍会被去重窗口覆盖。
+        self._drop_dedupe = (data, time.monotonic(), action)
+        return action
+
+    # ---------- Ctrl+V：粘贴资源管理器复制的文件 / 文件夹（v1.2） ----------
+    def _bind_paste(self) -> None:
+        """全局绑定 Ctrl+V（含 Ctrl+Shift+V 的大写 V 键位）；不拦截输入框里的普通文本粘贴。"""
+        for seq in ("<Control-v>", "<Control-V>"):
+            try:
+                self.bind_all(seq, self._on_paste)
+            except tk.TclError:
+                pass
+
+    def _focus_is_text_input(self) -> bool:
+        """当前焦点是否在文本输入类控件（Entry / Text / ttk 输入框 / 下拉框）里。"""
+        try:
+            widget = self.focus_get()
+        except Exception:  # noqa: BLE001
+            widget = None
+        if widget is None:
+            return False
+        try:
+            return isinstance(widget, (tk.Entry, tk.Text, ttk.Entry, ttk.Combobox))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _paste_paths_from_clipboard(self) -> list[str]:
+        """剪贴板里的文件列表（CF_HDROP）；没有 / 读取失败返回 []。"""
+        try:
+            from ui import _clipboard_helpers as clipboard_helpers
+
+            files = clipboard_helpers.read_clipboard_files()
+        except Exception:  # noqa: BLE001
+            files = []
+        if not isinstance(files, (list, tuple)):
+            return []
+        return [str(p) for p in files if str(p or "").strip()]
+
+    def _on_paste(self, event=None):
+        """Ctrl+V：剪贴板有文件 → 入队（返回 "break"）；纯文本留给输入框自己处理。"""
+        if self._closing:
+            return None
+        paths = self._paste_paths_from_clipboard()
+        if not paths:
+            if self._focus_is_text_input():
+                return None  # 输入框里粘贴普通文本：不拦截
+            self._set_status("剪贴板里没有文件（请先在资源管理器复制文件或文件夹）")
+            return None
+        if self._busy or self._runner.is_busy():
+            self._set_status("正在转换中，暂不能添加文件")
+            return "break"
+        self._add_paths(paths, source="paste")
+        return "break"
 
     def _parse_drop_paths(self, data: str) -> list[str]:
         """解析拖拽数据：优先 self.tk.splitlist（处理 {带空格路径}）。
@@ -989,14 +1078,26 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         else:
             m = self.queue_model
             msg = "没有新增文件"
+            nonexistent = int(getattr(m, "last_nonexistent", 0) or 0)
+            if nonexistent:
+                msg += (
+                    f"：{nonexistent} 个路径不存在或不是本机文件（可能来自压缩包内部或临时位置）。"
+                    "请先把压缩包本体拖入并选『解压到文件夹』，或先解压后再添加。"
+                )
             if m.last_duplicates:
                 msg += f"（跳过重复 {m.last_duplicates} 个）"
             if m.last_unsupported:
                 msg += f"（跳过不支持的文件 {m.last_unsupported} 个）"
             if m.last_hidden:
                 msg += f"（跳过隐藏/临时文件 {m.last_hidden} 个）"
-            self._log("INFO", msg)
+            self._log("WARN" if nonexistent else "INFO", msg)
             self._set_status(msg)
+            # 拖放场景：无效拖放除了状态栏/日志，再明确弹一次中文提示（不假装成功）
+            if source == "drop" and nonexistent:
+                try:
+                    messagebox.showwarning("无法添加拖入的内容", msg, parent=self)
+                except Exception:  # noqa: BLE001
+                    pass
         if added:
             self._save_queue_state()
         return added
@@ -1550,6 +1651,8 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         self._set_busy_ui(False)
         # 任务结束：只保留未完成（失败/取消/未开始）的任务，全部成功则删除 state 文件
         self._save_queue_state()
+        # v1.2 历史记录（仅主线程）：成功/失败/取消都写一条；清空队列、关闭程序都不删历史
+        self._record_history(jobs)
 
         parts = [f"成功 {success} 个", f"失败 {failed} 个"]
         if cancelled_jobs:
@@ -1590,6 +1693,68 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
     # ==================================================================
     # 打开输出 / 外部工具
     # ==================================================================
+    def _history_path(self) -> Path:
+        """历史记录文件：<项目根>/output_history.json（ROOT 可被测试重定向）。"""
+        return history_path(config_mod.ROOT)
+
+    def _latest_history_dir(self) -> str:
+        """历史记录里最近一次有成功任务的输出目录；读不到 / 没有返回空串（告警只记 WARN）。"""
+        try:
+            entries = load_history(
+                self._history_path(), warn=lambda msg: self._log("WARN", msg)
+            )
+            return latest_success_dir(entries)
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _record_history(self, jobs) -> None:
+        """任务结束（成功/失败/取消）时写一条历史。任何异常只记 WARN，不影响收尾。"""
+        try:
+            jobs = list(jobs or [])
+            target = ""
+            for job in jobs:
+                target = str(getattr(job, "target", "") or "").strip()
+                if target:
+                    break
+            if not target:
+                target = str(self._target or "").strip()
+            try:
+                out_dir = self.out_dir_var.get().strip()
+            except Exception:  # noqa: BLE001
+                out_dir = ""
+            entry = build_history_entry(
+                jobs,
+                target=target,
+                target_label=self._target_label(target) if target else "",
+                fallback_dirs=[self._last_opened_dir, out_dir],
+            )
+            append_history(self._history_path(), entry)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self._log("WARN", f"写入历史记录失败：{exc}")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _open_history(self) -> None:
+        """打开历史记录窗口；已打开则刷新并置前，关闭后再打开会重新读取文件。"""
+        try:
+            from ui.history_dialog import HistoryDialog
+
+            dlg = self._get_live_dialog("_history_dialog")
+            if dlg is not None:
+                try:
+                    dlg.deiconify()
+                    dlg.lift()
+                    dlg.focus_set()
+                    dlg.refresh()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            self._history_dialog = HistoryDialog(self, log_cb=self._log)
+            self._history_dialog.lift()
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("无法打开历史记录", f"打开历史记录失败：\n{exc}", parent=self)
+
     def _open_output_folder(self) -> None:
         folder = ""
         if self._last_opened_dir:
@@ -1603,6 +1768,9 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
                     folder = str(Path(jobs[0].src).parent)
                 except Exception:
                     folder = ""
+        if not folder:
+            # 本次还没成功跑过、输出目录也空：回退到历史里最近一次成功任务的输出目录
+            folder = self._latest_history_dir()
         if not folder:
             messagebox.showinfo(
                 "打开输出文件夹",
@@ -2004,6 +2172,15 @@ class MainWindow(_BaseTk):  # type: ignore[misc,valid-type]
         except Exception:
             geom = ""
         last_dir = self.out_dir_var.get().strip() or self._last_opened_dir or ""
+        if not last_dir:
+            # 两个来源都为空时不要用空串覆盖已有值：先回退到历史最近一次成功输出目录，
+            # 再退回当前 config 里已有的 last_output_dir（保留原值）。
+            last_dir = self._latest_history_dir()
+        if not last_dir:
+            try:
+                last_dir = str(config_mod.load().get("last_output_dir") or "").strip()
+            except Exception:  # noqa: BLE001
+                last_dir = str((self._cfg or {}).get("last_output_dir") or "").strip()
         try:
             config_mod.update(window_geometry=geom, last_output_dir=last_dir)
         except Exception as exc:  # noqa: BLE001

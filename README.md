@@ -4,7 +4,7 @@
 
 <h1 align="center">B2+ 格式转换（b2plus-format-converter）</h1>
 
-<p align="center">一个 Windows 原生桌面小窗，把常见文件格式转换装进一个界面：拖入文件 → 选目标格式 → 开始 → 拿结果。<br>图形界面操作、本地离线优先、联网默认关闭、无 AI、无遥测。</p>
+<p align="center">一个 Windows 原生桌面小窗，把常见文件格式转换装进一个界面：拖入文件 → 选目标格式 → 开始 → 拿结果。<br>图形界面操作、本地离线优先、联网默认关闭、本地 AI 整理（纯本机、默认可用）、无遥测。</p>
 
 ---
 
@@ -35,7 +35,13 @@
 - **网页 / GitHub → 结构化 Markdown**（显式联网，文件操作行「网页→MD」）：普通网页抓 HTML 后本地转 Markdown（标题/列表/链接/代码块/表格尽量保留）；**GitHub 仓库**优先走官方 API，生成 `## 仓库信息` 表（Stars/Forks/Watchers/许可证/语言/分支/最近推送等）+ `## README` 原文 + `## 文件列表` 表 + `## 最新发布`；API 限流时自动回退抓取 GitHub 页面并重建这些结构。内置 SSRF 防护（拒绝内网/localhost/file）、5MB/30s 上限、逐跳重定向校验。
 - **版面还原（Docling）**（顶部场景「版面还原」/ 目标「版面还原（Markdown）」，本地）：图片或扫描 PDF → 经 Docling 版面分析 + 表格结构识别 + OCR，输出**保留标题层级与表格结构**的 Markdown。独立 venv（`requirements-docling.txt`），模型缓存在用户 HF 缓存；文档页/扫描件效果最好，**网页界面截图不保证还原表格/标题**（那种情况请用「网页→MD」）。
 
-**明确不做**：任何 AI 功能（图片描述、转写摘要、OCR 后处理、翻译、摘要卡片、AI 抠图、对话式操作）；遥测、账号、自动更新、exe 打包分发；云端 OCR/转写/翻译。`app/postprocess/` 仅留接口占位，v1.1 无任何 AI 实现。
+**v1.3 新增 · 本地 AI 整理（Markdown，默认可用、纯本机）**
+- **AI 整理（Markdown）**（目标逻辑值 `ai_md`，显示标签「AI 整理（Markdown）」，引擎 `app/engines/ai_md_engine.py`）：图片/截图、扫描 PDF → 结构化 Markdown。固定「**先引擎再核验**」：图片先 RapidOCR 出参考文本；PDF 逐页先 PyMuPDF 取文本层，文本层极少/为空（扫描页）按 ~170 DPI 渲染 PNG 再 RapidOCR；随后把**原图 + 引擎参考文本**发给本机 Ollama 的 `qwen3-vl:4b-instruct` 核验纠错并整理（`/api/chat`，`stream=false`，`temperature=0`，`num_ctx=16384`，`keep_alive=30m`；仅访问 `127.0.0.1:11434`，不联网、不填 key、不做聊天）。
+- 多页 PDF 合并为一个 `.md`（`# 文档名` + `## 第 N 页`）；输出走 Runner 正常落盘（重名加序号、Obsidian、日志等原流程不变）。**单页 AI 失败自动回退该页引擎基础文本并在日志写 WARN**（任务仍 success，不丢已出结果）；取消直接向上抛出、不落回退；临时渲染图/压缩图用完即删。
+- 需要本机装 Ollama 并拉取模型**一次**：`ollama pull qwen3-vl:4b-instruct`（约 3.3 GB，仅下载时需要联网）。服务没起时引擎会尝试隐藏启动并短轮询 `/api/tags`（总等待 ≤6 秒，不卡 UI）；Ollama 未装/模型未下载会给出可操作中文提示（`ollama serve` / `ollama pull qwen3-vl:4b-instruct`）。Ollama 地址/模型可在「设置 → AI 服务」或 `config.json` 的 `ollama_url` / `ollama_model` 覆盖（留空即默认，**不是必填配置**）。
+- **默认可用**：`ai_enabled` 仍为 `false`（仅表示云端 AI 服务不启用）；本地 AI 整理独立于它，不需要先到设置里手动开启。目标下拉按字母序生成，`ai_md` 排第一 → 图片/PDF 入队且未手动选过目标时，默认选中「AI 整理（Markdown）」（纯 OCR 文本可在下拉改选 `TXT`/`MD`，版面解析可选「版面还原（Markdown）」）。
+
+**明确不做**：云端 AI / 聊天 / 翻译 / 摘要卡片 / AI 抠图 / 对话式操作；遥测、账号、自动更新、exe 打包分发；云端 OCR/转写/翻译。`app/postprocess/` 仅留接口占位、`ai_enabled=false`（云端 AI 服务未启用）；本地 AI 整理是纯本机 Ollama 推理（见上节）。
 
 ## 环境要求
 
@@ -55,6 +61,7 @@
   | yt-dlp（YouTube 功能） | 取字幕/下载音频 | PATH / 设置 / `engine_paths.yt_dlp` |
   | 本机 ASR（YouTube 无字幕时） | 离线转写，SenseVoice / faster-whisper | `engine_paths.asr_python` + `engine_paths.asr_script` |
   | Docling（v1.2 版面还原，可选） | 图片/扫描 PDF → 保留标题/表格的 Markdown | 安装到独立 venv（`requirements-docling.txt`）并在设置里指定 Docling Python。**首次运行会从 Hugging Face 下载版面/表格/OCR 模型到用户缓存**，之后离线可用 |
+  | Ollama + `qwen3-vl:4b-instruct`（v1.3 本地 AI 整理，默认目标） | 图片/截图、扫描 PDF → 结构化 Markdown（先引擎后 AI 核验；含 OCR 纠错整理） | 默认 `http://127.0.0.1:11434`、模型 `qwen3-vl:4b-instruct`；`ollama pull qwen3-vl:4b-instruct` 一次（约 3.3 GB）；可在设置或 `ollama_url`/`ollama_model` 覆盖。未装/未下时该目标不可用并提示 `ollama pull` |
 
   RapidOCR 的模型随 `rapidocr_onnxruntime` 包安装；OCR 引擎优先用 `engine_paths.ocr_python`（如自备的 OCR venv），否则若存在同机 OCR 环境则用之，最后回退到运行本程序的 Python（此时需 `pip install rapidocr_onnxruntime`）。
 
@@ -91,6 +98,7 @@ py -3.13 -m venv .venv-docling
 - **联网默认关闭**：需要先到「设置 → 隐私」勾选「允许联网（仅 YouTube→Markdown 与 网页/GitHub→Markdown 使用）」，再在 YouTube/网页 对话框里勾选本次确认才能开始；每次完成/失败后确认框自动复位。
 - **网页→MD**：粘贴 `https://github.com/owner/repo` 或普通网页链接 → 勾选确认 → 输出保留仓库信息表/README/文件表的 Markdown（GitHub API 被限流时自动回退网页抓取重建结构）。
 - **版面还原**：选图片或扫描 PDF → 目标「版面还原（Markdown）」→ 本地 Docling 输出带标题与管道表格的 Markdown（CPU 约 8–15 秒/页）。
+- **AI 整理（Markdown）**：加图片/截图或 PDF → 目标「AI 整理（Markdown）」（默认第一位；需本机 Ollama 已拉取 `qwen3-vl:4b-instruct`，服务未起会自动尝试启动）→ 纯本机输出带标题层级/表格/正确阅读顺序的 Markdown；单页 AI 失败自动回退该页 RapidOCR/PyMuPDF 基础文本并标 WARN。本机 RTX 5060 Laptop 8 GB 实测：整屏 GitHub 截图约 15 秒/张（冷加载另加 ~24 秒）、1 页表格 PDF 约 1–5 秒，显存约 5.5 GB、100% GPU；详见 [`使用说明.md`](使用说明.md)。
 - **Obsidian**：设置里填库根目录、选择是否启用及库内子目录（默认「格式转换」）；仅复制成功的 `.md`，不覆盖同名（自动加 `(1)`）。
 - **队列记忆**：未完成（或失败/取消）的任务在下次启动时自动恢复为等待中；全部成功或清空则删除状态文件。
 - 输出命名：`<源文件名>.<目标扩展名>`；已存在自动改成 ` (1)`、` (2)`…，绝不覆盖；失败/取消清理临时文件不留半截。
@@ -98,10 +106,10 @@ py -3.13 -m venv .venv-docling
 
 ## 隐私与联网
 
-- 全部转换在本机完成；v1.1 唯一会联网的功能是 **YouTube → Markdown**，且必须由用户显式开启并逐次确认；日志记录联网动作。
+- 全部转换与本地 AI 整理都在本机完成（本地 AI 整理只访问本机 `127.0.0.1:11434` 的 Ollama，不上传文件、不填 key）；需要联网的功能只有 **YouTube → Markdown** 与 **网页/GitHub → Markdown**，且必须由用户显式开启并逐次确认；日志记录联网动作。
 - 不收集任何遥测、不上传文件、不用云端 OCR/转写/翻译；没有账号体系、没有 API key。
 - MarkItDown 只对本地文件调用（`convert_local` / 本地文件流），不会把用户输入当网址抓取。
-- `postprocess/` 为空接口；设置页的「AI 服务（未启用）」始终置灰。
+- `postprocess/` 仍为空接口、`ai_enabled=false`（云端 AI 服务未启用，设置页对应复选框仍置灰）；本地 AI 整理走独立引擎 `app/engines/ai_md_engine.py`，默认可用，设置页 AI 区说明本地整理已启用并可填 Ollama 地址/模型（留空用默认）。
 
 ## 目录结构
 
@@ -111,9 +119,10 @@ app/
   core/                  registry / job / runner / config / logging_setup / selftest
                          pdf_tools.py（v1.1 PDF 工具逻辑）、youtube.py（v1.1 YouTube 逻辑）、
                          webmd.py（v1.2 网页/GitHub→结构化 Markdown）
-  engines/               11 个适配器：office_com / libreoffice / pandoc_engine / markitdown_engine /
+  engines/               12 个适配器：office_com / libreoffice / pandoc_engine / markitdown_engine /
                          pymupdf_engine / image_engine / ffmpeg_engine / sevenzip_engine /
-                         data_engine / rapidocr_engine / docling_engine（v1.2 版面还原）（+ 各自 worker）；
+                         data_engine / rapidocr_engine / docling_engine（v1.2 版面还原）/
+                         ai_md_engine（v1.3 本地 AI 整理，先引擎后核验）（+ 各自 worker）；
                          flyingmouse_adapter.py（预留，不注册不启用）
   ui/                    main_window / queue_model / settings_dialog / health_dialog /
                          pdf_tools_dialog（v1.1）/ youtube_dialog（v1.1）/ _v11_helpers（队列记忆）/

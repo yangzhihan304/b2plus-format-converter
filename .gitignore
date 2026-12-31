@@ -16,6 +16,7 @@ env/
 # ---- 本机运行产物 / 配置（不提交） ----
 config.json
 queue_state.json
+output_history.json
 config.json.*.tmp
 logs/
 lo_profile/
